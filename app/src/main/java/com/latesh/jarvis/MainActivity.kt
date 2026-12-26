@@ -9,7 +9,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.RecognizerIntent
@@ -251,6 +253,45 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 runOnUiThread {
                     respond("Phone ka internet ON karein.")
                 }
+            }
+        }
+    }
+
+
+    private fun loadOfflineModel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            intent.data = Uri.parse("package:$packageName")
+            startActivity(intent)
+            respond("All Files Access ON karein, phir wapas Load Offline Model dabayein.")
+            return
+        }
+        tvReply.text = "Offline 3B model load ho raha hai (10-20s)..."
+        thread {
+            val ok = try {
+                LlamaEngine.loadModel(localModelPath)
+            } catch (e: Throwable) {
+                false
+            }
+            runOnUiThread {
+                isLocalModelLoaded = ok
+                if (ok) respond("Offline 3B model load ho gaya! Ab bina Termux ke baat karein.")
+                else respond("Model load fail hua. Check karein ki qwen2.5 file Download/JarvisModels mein hai.")
+            }
+        }
+    }
+
+    private fun askLocalLlama(query: String) {
+        tvReply.text = "Local AI soch raha hai..."
+        thread {
+            val prompt = "You are Jarvis, a helpful AI assistant for Latesh. Reply briefly in Hinglish/Hindi.\nUser: $query\nAssistant:"
+            val reply = try {
+                LlamaEngine.generate(prompt).trim()
+            } catch (e: Throwable) {
+                "Local engine error."
+            }
+            runOnUiThread {
+                respond(if (reply.isNotEmpty()) reply else "Koi jawab nahi mila.")
             }
         }
     }
