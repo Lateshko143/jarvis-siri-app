@@ -35,6 +35,8 @@ import java.util.regex.Pattern
 import kotlin.concurrent.thread
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
+    private var isLocalModelLoaded = false
+    private val localModelPath = "/storage/emulated/0/Download/JarvisModels/qwen2.5-coder-3b-instruct-q4_k_m.gguf"
 
     private lateinit var tvStatus: TextView
     private lateinit var tvReply: TextView
