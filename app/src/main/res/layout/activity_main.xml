@@ -3,82 +3,118 @@
     android:id="@+id/rootOverlay"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#66000000">
+    android:background="#55000000">
 
+    <!-- Bottom Glowing Siri Sheet -->
     <LinearLayout
+        android:id="@+id/siriPanel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:orientation="vertical"
         android:padding="20dp"
-        android:background="#EE0D1117">
+        android:background="@drawable/siri_panel_bg"
+        android:gravity="center_horizontal">
 
-        <TextView
-            android:id="@+id/tvStatus"
+        <!-- Top Handle Bar + Settings Button -->
+        <RelativeLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Jarvis Ready"
-            android:textColor="#00E5FF"
-            android:textSize="14sp"
-            android:textStyle="bold" />
+            android:layout_height="wrap_content">
 
+            <View
+                android:layout_width="44dp"
+                android:layout_height="4dp"
+                android:layout_centerHorizontal="true"
+                android:background="#55FFFFFF" />
+
+            <TextView
+                android:id="@+id/btnSettings"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_alignParentEnd="true"
+                android:text="Settings"
+                android:textColor="#00E5FF"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:padding="4dp" />
+        </RelativeLayout>
+
+        <!-- Reply Text -->
         <TextView
             android:id="@+id/tvReply"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:layout_marginBottom="12dp"
-            android:text="Mic dabao ya type karo..."
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:text="Main Jarvis hoon. Boliye kya karna hai?"
             android:textColor="#FFFFFF"
-            android:textSize="16sp"
-            android:maxLines="8"
+            android:textSize="18sp"
+            android:textStyle="bold"
+            android:maxLines="6"
             android:scrollbars="vertical" />
 
+        <TextView
+            android:id="@+id/tvStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Listening ready • Phone Internet Mode"
+            android:textColor="#88FFFFFF"
+            android:textSize="12sp" />
+
+        <!-- Animated Rainbow Siri Orb -->
+        <FrameLayout
+            android:id="@+id/orbContainer"
+            android:layout_width="96dp"
+            android:layout_height="96dp"
+            android:layout_marginTop="18dp"
+            android:layout_marginBottom="14dp"
+            android:layout_gravity="center">
+
+            <View
+                android:id="@+id/siriRing"
+                android:layout_width="96dp"
+                android:layout_height="96dp"
+                android:background="@drawable/siri_glow_ring"
+                android:alpha="0.85" />
+
+            <View
+                android:id="@+id/siriOrb"
+                android:layout_width="68dp"
+                android:layout_height="68dp"
+                android:layout_gravity="center"
+                android:background="@drawable/siri_orb_bg" />
+        </FrameLayout>
+
+        <!-- Bottom Input Bar -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:gravity="center_vertical">
+            android:gravity="center_vertical"
+            android:layout_marginTop="4dp">
 
             <EditText
                 android:id="@+id/etInput"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:hint="Ask Jarvis..."
+                android:hint="Type ya Orb dabao..."
                 android:textColor="#FFFFFF"
-                android:textColorHint="#888888"
+                android:textColorHint="#88FFFFFF"
                 android:background="#22FFFFFF"
                 android:padding="12dp"
-                android:inputType="text" />
+                android:inputType="text"
+                android:textSize="14sp" />
 
             <Button
                 android:id="@+id/btnSend"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
-                android:text="Go"
+                android:text="Ask"
                 android:textColor="#000000"
                 android:backgroundTint="#00E5FF" />
-
-            <Button
-                android:id="@+id/btnMic"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="Mic"
-                android:textColor="#FFFFFF"
-                android:backgroundTint="#2962FF" />
         </LinearLayout>
-
-        <Button
-            android:id="@+id/btnScreenPerm"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:text="Enable Screen Read (Accessibility)"
-            android:textColor="#FFFFFF"
-            android:backgroundTint="#333333"
-            android:textSize="12sp" />
     </LinearLayout>
 </FrameLayout>

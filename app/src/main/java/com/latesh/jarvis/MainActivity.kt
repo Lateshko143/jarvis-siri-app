@@ -1,25 +1,35 @@
 package com.latesh.jarvis
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
+import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.regex.Pattern
 import kotlin.concurrent.thread
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
@@ -27,8 +37,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var tvStatus: TextView
     private lateinit var tvReply: TextView
     private lateinit var etInput: EditText
+    private lateinit var siriRing: View
+    private lateinit var siriOrb: View
     private var tts: TextToSpeech? = null
     private val REQ_VOICE = 101
+    private var isTorchOn = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,12 +50,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         tvStatus = findViewById(R.id.tvStatus)
         tvReply = findViewById(R.id.tvReply)
         etInput = findViewById(R.id.etInput)
+        siriRing = findViewById(R.id.siriRing)
+        siriOrb = findViewById(R.id.siriOrb)
+        val orbContainer = findViewById<FrameLayout>(R.id.orbContainer)
         val btnSend = findViewById<Button>(R.id.btnSend)
-        val btnMic = findViewById<Button>(R.id.btnMic)
-        val btnScreenPerm = findViewById<Button>(R.id.btnScreenPerm)
+        val btnSettings = findViewById<TextView>(R.id.btnSettings)
         val rootOverlay = findViewById<FrameLayout>(R.id.rootOverlay)
 
         tts = TextToSpeech(this, this)
+        startSiriAnimation()
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 200)
@@ -50,19 +66,65 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         rootOverlay.setOnClickListener { finish() }
 
+        orbContainer.setOnClickListener { startVoice() }
+
         btnSend.setOnClickListener {
             val q = etInput.text.toString().trim()
             if (q.isNotEmpty()) {
                 etInput.text.clear()
-                askJarvis(q)
+                handleCommand(q)
             }
         }
 
-        btnMic.setOnClickListener { startVoice() }
+        btnSettings.setOnClickListener { showSiriSettings() }
+    }
 
-        btnScreenPerm.setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    private fun startSiriAnimation() {
+        ObjectAnimator.ofFloat(siriRing, "rotation", 0f, 360f).apply {
+            duration = 2800
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            start()
         }
+        ObjectAnimator.ofFloat(siriOrb, "scaleX", 0.92f, 1.12f).apply {
+            duration = 1100
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
+        ObjectAnimator.ofFloat(siriOrb, "scaleY", 0.92f, 1.12f).apply {
+            duration = 1100
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
+    }
+
+    private fun showSiriSettings() {
+        val options = arrayOf(
+            "1. Enable Screen Read (Accessibility)",
+            "2. Set as Default Assistant",
+            "3. App Permissions (Mic / Overlay)",
+            "4. System Settings"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Jarvis Siri Settings")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    1 -> startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                    2 -> {
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        intent.data = Uri.parse("package:$packageName")
+                        startActivity(intent)
+                    }
+                    3 -> startActivity(Intent(Settings.ACTION_SETTINGS))
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun startVoice() {
@@ -74,7 +136,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         try {
             startActivityForResult(intent, REQ_VOICE)
         } catch (e: Exception) {
-            tvReply.text = "Voice input available nahi hai."
+            respond("Voice input available nahi hai.")
         }
     }
 
@@ -83,71 +145,118 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (requestCode == REQ_VOICE && resultCode == RESULT_OK) {
             val res = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             val text = res?.firstOrNull() ?: return
-            askJarvis(text)
+            handleCommand(text)
         }
     }
 
-    private fun askJarvis(query: String) {
-        tvStatus.text = "Thinking..."
-        tvReply.text = "Aap: $query"
-
-        val lower = query.lowercase(Locale.getDefault())
-        if (lower.contains("screen") && (lower.contains("read") || lower.contains("padho") || lower.contains("kya hai"))) {
-            val scr = JarvisAccessibilityService.lastScreenText
-            val msg = if (scr.isNotEmpty()) "Screen text:\n${scr.take(300)}" else "Accessibility permission ON nahi hai ya screen khali hai."
-            tvStatus.text = "Screen Read"
-            tvReply.text = msg
-            speak(msg)
-            return
+    private fun toggleTorch(on: Boolean): String {
+        return try {
+            val cam = getSystemService(CAMERA_SERVICE) as CameraManager
+            val id = cam.cameraIdList[0]
+            cam.setTorchMode(id, on)
+            isTorchOn = on
+            if (on) "Torch chalu kar di hai." else "Torch band kar di hai."
+        } catch (e: Exception) {
+            "Torch control fail ho gaya."
         }
+    }
 
+    private fun openApp(pkg: String, label: String): Boolean {
+        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        startActivity(intent)
+        respond("$label khol raha hoon.")
+        return true
+    }
+
+    private fun handleCommand(query: String) {
+        val lower = query.lowercase(Locale.getDefault())
+        tvStatus.text = "Aap: $query"
+
+        when {
+            lower.contains("kon ho") || lower.contains("kaun ho") || lower.contains("who are you") || lower.contains("tumhara naam") -> {
+                respond("Main Jarvis hoon, aapka personal AI assistant.")
+            }
+            lower.contains("hello") || lower.contains("हेलो") || lower == "hi" || lower == "hey" || lower.contains("namaste") -> {
+                respond("Hello! Main bilkul theek hoon, bataiye kya kaam hai?")
+            }
+            lower.contains("kaise ho") || lower.contains("कैसे हो") -> {
+                respond("Main ekdum badhiya hoon! Aap kaise hain?")
+            }
+            lower.contains("time") || lower.contains("samay") || lower.contains("kitne baje") -> {
+                val t = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+                respond("Abhi samay $t hua hai.")
+            }
+            lower.contains("date") || lower.contains("tarikh") || lower.contains("aaj kya") -> {
+                val d = SimpleDateFormat("dd MMMM yyyy", Locale.getDefault()).format(Date())
+                respond("Aaj ki tarikh $d hai.")
+            }
+            lower.contains("torch on") || lower.contains("light jalao") || lower.contains("flashlight on") -> {
+                respond(toggleTorch(true))
+            }
+            lower.contains("torch off") || lower.contains("light band") || lower.contains("flashlight off") -> {
+                respond(toggleTorch(false))
+            }
+            lower.contains("screen") && (lower.contains("read") || lower.contains("padho") || lower.contains("kya hai")) -> {
+                val scr = JarvisAccessibilityService.lastScreenText
+                if (scr.isNotEmpty()) respond("Screen par likha hai: ${scr.take(250)}")
+                else respond("Settings se Accessibility ON karein tab main screen padh paunga.")
+            }
+            lower.contains("youtube") -> {
+                if (!openApp("com.google.android.youtube", "YouTube")) {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com")))
+                    respond("YouTube khol raha hoon.")
+                }
+            }
+            lower.contains("whatsapp") -> {
+                if (!openApp("com.whatsapp", "WhatsApp")) respond("WhatsApp phone mein nahi mila.")
+            }
+            lower.contains("chrome") -> {
+                if (!openApp("com.android.chrome", "Chrome")) respond("Chrome nahi mila.")
+            }
+            lower.contains("camera") -> {
+                startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+                respond("Camera khol raha hoon.")
+            }
+            lower.contains("setting") -> {
+                showSiriSettings()
+                respond("Jarvis Settings khol di hai.")
+            }
+            else -> searchPhoneInternet(query)
+        }
+    }
+
+    private fun searchPhoneInternet(query: String) {
+        tvReply.text = "Searching internet..."
         thread {
             try {
-                val url = URL("http://127.0.0.1:8080/v1/chat/completions")
+                val encoded = URLEncoder.encode(query, "UTF-8")
+                val url = URL("https://lite.duckduckgo.com/lite/?q=$encoded")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    connectTimeout = 5000
-                    readTimeout = 60000
-                    doOutput = true
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                    connectTimeout = 8000
+                    readTimeout = 8000
                 }
-
-                val sysMsg = "You are Jarvis, a fast Siri-style Android assistant. Answer briefly in Hinglish."
-                val ctx = if (lower.contains("screen")) "\nScreen context: ${JarvisAccessibilityService.lastScreenText.take(400)}" else ""
-                val messages = JSONArray().apply {
-                    put(JSONObject().put("role", "system").put("content", sysMsg))
-                    put(JSONObject().put("role", "user").put("content", "$query$ctx"))
-                }
-                val body = JSONObject().apply {
-                    put("messages", messages)
-                    put("temperature", 0.3)
-                    put("max_tokens", 120)
-                }
-
-                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-                val response = conn.inputStream.bufferedReader().readText()
-                val reply = JSONObject(response)
-                    .getJSONArray("choices")
-                    .getJSONObject(0)
-                    .getJSONObject("message")
-                    .getString("content")
-                    .trim()
+                val html = conn.inputStream.bufferedReader().readText()
+                val m = Pattern.compile("result-snippet[^>]*>(.*?)</td>", Pattern.DOTALL).matcher(html)
+                val reply = if (m.find()) {
+                    m.group(1)?.replace(Regex("<.*?>"), "")?.replace(Regex("\\s+"), " ")?.trim() ?: ""
+                } else ""
 
                 runOnUiThread {
-                    tvStatus.text = "Jarvis"
-                    tvReply.text = reply
-                    speak(reply)
+                    if (reply.isNotEmpty()) respond(reply.take(280))
+                    else respond("Internet par seedha jawab nahi mila. Google kholoon?")
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    tvStatus.text = "Offline"
-                    tvReply.text = "Termux me 'ai' server chalu karein (127.0.0.1:8080)."
+                    respond("Phone ka internet ON karein.")
                 }
             }
         }
     }
 
-    private fun speak(text: String) {
+    private fun respond(text: String) {
+        tvReply.text = text
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_tts")
     }
 
