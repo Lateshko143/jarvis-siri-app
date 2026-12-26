@@ -47,7 +47,7 @@ Java_com_latesh_jarvis_LlamaEngine_generate(JNIEnv *env, jobject, jstring jpromp
     if (n_tokens < 0) n_tokens = 0;
     tokens.resize(n_tokens);
 
-    llama_kv_cache_clear(g_ctx);
+    llama_memory_clear(llama_get_memory(g_ctx), true);
     llama_batch batch = llama_batch_get_one(tokens.data(), tokens.size());
     if (llama_decode(g_ctx, batch) != 0) {
         return env->NewStringUTF("Decode error.");
@@ -55,7 +55,6 @@ Java_com_latesh_jarvis_LlamaEngine_generate(JNIEnv *env, jobject, jstring jpromp
 
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler *smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(64, 1.2f, 0.0f, 0.0f));
     llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
 
     std::string result;
