@@ -16,6 +16,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -31,7 +32,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var micBtn: Button
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private val prefs by lazy { getSharedPreferences("jarvis_api_keys", MODE_PRIVATE) }
+    private var modelLoaded = false
+    private val prefs by lazy { getSharedPreferences("jarvis_local_cfg", MODE_PRIVATE) }
     private val bg = 0xFF10141D.toInt()
     private val panel = 0xFF202938.toInt()
     private val white = 0xFFF1F5F9.toInt()
@@ -53,20 +55,20 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(this).apply {
-            text = "JARVIS AI"
-            textSize = 25f
+            text = "JARVIS OFFLINE"
+            textSize = 23f
             setTextColor(white)
         }
-        val settings = Button(this).apply {
-            text = "API Keys"
-            setOnClickListener { showKeys() }
+        val modelBtn = Button(this).apply {
+            text = "Model"
+            setOnClickListener { showModelDialog() }
         }
         top.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(settings)
+        top.addView(modelBtn)
         root.addView(top)
 
         status = TextView(this).apply {
-            text = "● Ready (Voice + Local Actions)"
+            text = "● Ready (Offline Phone Control)"
             setTextColor(accent)
             textSize = 14f
             setPadding(0, 12, 0, 12)
@@ -75,8 +77,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         val scroll = ScrollView(this)
         output = TextView(this).apply {
-            text = "Namaste! Main Jarvis hoon. Mic dabakar boliye ya neeche sawal likhiye."
-            textSize = 18f
+            text = "Namaste! Main Jarvis (100% Offline) hoon.\n• Phone control commands (home, back, scroll, youtube kholo, time, battery) turant kaam karenge.\n• Offline AI chat ke liye upar 'Model' button se .gguf file load karein."
+            textSize = 17f
             setTextColor(white)
             setPadding(20, 20, 20, 20)
             setBackgroundColor(panel)
@@ -86,7 +88,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         input = EditText(this).apply {
-            hint = "Yahan sawal likhiye..."
+            hint = "Command ya sawal likhiye..."
             setTextColor(white)
             setHintTextColor(0xFF94A3B8.toInt())
             maxLines = 4
@@ -109,6 +111,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(btnRow)
 
         setContentView(root)
+
+        val savedPath = prefs.getString("model_path", "").orEmpty()
+        if (savedPath.isNotEmpty() && File(savedPath).exists()) {
+            loadLocalModel(savedPath)
+        }
     }
 
     override fun onInit(initStatus: Int) {
@@ -163,12 +170,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 if (level >= 0) "Phone ki battery abhi $level percent hai."
                 else "Battery level read nahi ho paya."
             }
-            "youtube kholo" in q || "open youtube" in q -> {
-                openApp("com.google.android.youtube", "YouTube")
-            }
-            "whatsapp kholo" in q || "open whatsapp" in q -> {
-                openApp("com.whatsapp", "WhatsApp")
-            }
+            "youtube kholo" in q || "open youtube" in q -> openApp("com.google.android.youtube", "YouTube")
+            "whatsapp kholo" in q || "open whatsapp" in q -> openApp("com.whatsapp", "WhatsApp")
+            "instagram kholo" in q || "open instagram" in q -> openApp("com.instagram.android", "Instagram")
+            "chrome kholo" in q || "open chrome" in q -> openApp("com.android.chrome", "Chrome")
             else -> null
         }
     }
@@ -192,7 +197,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(input.windowToken, 0)
 
-        // Step 1: Instant Local Command (Zero delay)
         val localReply = handleLocalCommand(question)
         if (localReply != null) {
             status.text = "● Local Action"
@@ -202,37 +206,44 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Step 2: Cache + Cloud AI
-        val keys = AiRouter.Keys(
-            prefs.getString("groq", "").orEmpty(),
-            prefs.getString("gemini", "").orEmpty(),
-            prefs.getString("openrouter", "").orEmpty()
-        )
         send.isEnabled = false
         micBtn.isEnabled = false
         input.isEnabled = false
-        status.text = "● Checking Cache…"
-        output.text = "Sawal: $question\n\nJarvis soch raha hai…"
+        status.text = "● Thinking Offline…"
+        output.text = "Sawal: $question\n\nJarvis offline soch raha hai…"
 
         worker.execute {
-            val result = try {
-                val hit = cache.find(question)
-                if (hit != null) AiRouter.Result(hit.answer, "Cache", true)
-                else {
-                    runOnUiThread { if (!isFinishing && !isDestroyed) status.text = "● Connecting AI…" }
-                    val remote = AiRouter(keys).ask(question)
-                    if (remote.success) try { cache.save(question, remote.text, remote.provider) } catch (_: Exception) { }
-                    remote
+            val replyText: String
+            val provider: String
+            val ok: Boolean
+
+            val hit = try { cache.find(question) } catch (_: Exception) { null }
+            if (hit != null) {
+                replyText = hit.answer
+                provider = "Local Cache"
+                ok = true
+            } else if (modelLoaded) {
+                val raw = try {
+                    LlamaEngine.generate("User: $question\nAssistant:")
+                } catch (e: Exception) {
+                    "Local Llama error: ${e.message}"
                 }
-            } catch (_: Exception) {
-                AiRouter.Result("Local memory ya request mein error aaya. Dobara try karein.", "Error", false)
+                replyText = raw.trim().ifEmpty { "Model se khali jawab aaya." }
+                provider = "Local Llama"
+                ok = !replyText.startsWith("Local Llama error")
+                if (ok) try { cache.save(question, replyText, provider) } catch (_: Exception) {}
+            } else {
+                replyText = "Offline model load nahi hua hai. Upar 'Model' button daba kar .gguf file ka path daalein (e.g. /sdcard/Download/llama.gguf)."
+                provider = "No Model"
+                ok = false
             }
+
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    status.text = "● ${result.provider}"
-                    status.setTextColor(if (result.success) accent else 0xFFFCA5A5.toInt())
-                    output.text = "Sawal: $question\n\n${result.text}"
-                    if (result.success) speak(result.text.take(280))
+                    status.text = "● $provider"
+                    status.setTextColor(if (ok) accent else 0xFFFCA5A5.toInt())
+                    output.text = "Sawal: $question\n\n$replyText"
+                    if (ok) speak(replyText.take(280))
                     send.isEnabled = true
                     micBtn.isEnabled = true
                     input.isEnabled = true
@@ -241,38 +252,48 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun showKeys() {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(40, 16, 40, 8)
+    private fun showModelDialog() {
+        val currentPath = prefs.getString("model_path", "/sdcard/Download/model.gguf").orEmpty()
+        val edit = EditText(this).apply {
+            hint = "/sdcard/Download/llama.gguf"
+            setSingleLine(true)
+            setText(currentPath)
         }
-        fun field(hintText: String, key: String): EditText {
-            val edit = EditText(this).apply {
-                hint = hintText
-                setSingleLine(true)
-                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-                setText(prefs.getString(key, ""))
-            }
-            layout.addView(edit)
-            return edit
-        }
-        val groq = field("Groq API Key", "groq")
-        val gemini = field("Gemini API Key", "gemini")
-        val open = field("OpenRouter API Key", "openrouter")
         AlertDialog.Builder(this)
-            .setTitle("API Keys Settings")
-            .setMessage("Khali field ka provider skip hoga. Keys sirf apne trusted APK par use karein.")
-            .setView(layout)
-            .setPositiveButton("Save") { _, _ ->
-                prefs.edit()
-                    .putString("groq", groq.text.toString().trim())
-                    .putString("gemini", gemini.text.toString().trim())
-                    .putString("openrouter", open.text.toString().trim())
-                    .apply()
-                status.text = "● Keys saved"
+            .setTitle("Offline GGUF Model Path")
+            .setMessage("Apni .gguf model file ka poora path daalein (bina kisi API key ke chalega):")
+            .setView(edit)
+            .setPositiveButton("Load Model") { _, _ ->
+                val path = edit.text.toString().trim()
+                prefs.edit().putString("model_path", path).apply()
+                loadLocalModel(path)
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun loadLocalModel(path: String) {
+        status.text = "● Loading Model…"
+        status.setTextColor(accent)
+        worker.execute {
+            val ok = try {
+                if (File(path).exists()) LlamaEngine.loadModel(path) else false
+            } catch (_: Exception) {
+                false
+            }
+            modelLoaded = ok
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    if (ok) {
+                        status.text = "● Offline Model Ready"
+                        status.setTextColor(accent)
+                    } else {
+                        status.text = "● Model load failed (check path)"
+                        status.setTextColor(0xFFFCA5A5.toInt())
+                    }
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
