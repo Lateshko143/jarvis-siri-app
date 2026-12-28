@@ -13,8 +13,8 @@ class AiRouter(private val keys: Keys) {
     fun ask(question: String): Result {
         if (question.isBlank()) return Result("Sawal likhiye.", "Error", false)
         val providers = listOf(
-            Provider("Groq", keys.groq, "https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"),
-            Provider("Gemini", keys.gemini, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent", "gemini-2.5-flash-lite", true),
+            Provider("Groq", keys.groq, "https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-120b"),
+            Provider("Gemini", keys.gemini, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", "gemini-2.5-flash", true),
             Provider("OpenRouter", keys.openRouter, "https://openrouter.ai/api/v1/chat/completions", "openrouter/free")
         )
         var attempted = 0
