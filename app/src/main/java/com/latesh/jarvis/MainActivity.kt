@@ -1,219 +1,692 @@
 package com.latesh.jarvis
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.BatteryManager
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.speech.RecognizerIntent
-import android.speech.tts.TextToSpeech
+import android.text.InputType
 import android.view.Gravity
+import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import org.json.JSONArray
-import org.json.JSONObject
+import android.widget.Toast
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
-class MainActivity : Activity(), TextToSpeech.OnInitListener {
+class MainActivity : Activity() {
 
-    private data class ActionCommand(
-        val action: String,
-        val params: JSONObject
-    )
-
-    private data class ActionResult(
-        val ok: Boolean,
-        val message: String,
-        val needsAccessibility: Boolean = false
-    )
+    companion object {
+        const val EXTRA_START_VOICE = "com.latesh.jarvis.EXTRA_START_VOICE"
+    }
 
     private val worker = Executors.newSingleThreadExecutor()
-    private lateinit var cache: LocalMemoryCache
-    private lateinit var inventory: PhoneInventoryScanner
+    private lateinit var engine: JarvisAgentEngine
 
-    private lateinit var status: TextView
-    private lateinit var inventoryInfo: TextView
-    private lateinit var input: EditText
-    private lateinit var output: TextView
-    private lateinit var outputScroll: ScrollView
-    private lateinit var send: Button
-    private lateinit var micBtn: Button
-    private lateinit var scanBtn: Button
-    private lateinit var permsBtn: Button
-    private lateinit var modelBtn: Button
+    private lateinit var chipRow: LinearLayout
+    private lateinit var chatScroll: ScrollView
+    private lateinit var chatList: LinearLayout
+    private lateinit var inputEt: EditText
+    private lateinit var sendBtn: Button
+    private lateinit var micBtn: FrameLayout
+    private lateinit var micGlyph: TextView
+    private lateinit var muteBtn: Button
+    private lateinit var orbToggleBtn: Button
+    private lateinit var subtitleTv: TextView
 
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
-    @Volatile
-    private var modelLoaded = false
-
-    private val prefs by lazy { getSharedPreferences("jarvis_local_cfg", MODE_PRIVATE) }
-
-    private val bg = 0xFF10141D.toInt()
-    private val panel = 0xFF202938.toInt()
-    private val white = 0xFFF1F5F9.toInt()
-    private val muted = 0xFF94A3B8.toInt()
-    private val accent = 0xFF5EEAD4.toInt()
-    private val warn = 0xFFFCA5A5.toInt()
+    private var micPulseAnimator: ObjectAnimator? = null
+    private var busy = false
 
     private val voiceRequestCode = 1001
     private val audioPermRequestCode = 1002
-    private val maxAutonomousSteps = 4
+    private val notifPermRequestCode = 1003
+
+    // Dark theme palette
+    private val colBg = 0xFF080D18.toInt()
+    private val colSurface = 0xFF0F172A.toInt()
+    private val colCard = 0xFF141E30.toInt()
+    private val colBorder = 0xFF26354D.toInt()
+    private val colWhite = 0xFFF1F5F9.toInt()
+    private val colMuted = 0xFF94A3B8.toInt()
+    private val colCyan = 0xFF5EEAD4.toInt()
+    private val colIndigo = 0xFF818CF8.toInt()
+    private val colGreen = 0xFF4ADE80.toInt()
+    private val colRed = 0xFFFCA5A5.toInt()
+    private val colAmber = 0xFFFCD34D.toInt()
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun roundRect(
+        fillColor: Int,
+        radiusDp: Float,
+        strokeColor: Int = 0,
+        strokeDp: Int = 0
+    ): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(fillColor)
+            cornerRadius = radiusDp * resources.displayMetrics.density
+            if (strokeDp > 0) setStroke(dp(strokeDp), strokeColor)
+        }
+    }
+
+    private fun timeNow(): String = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        cache = LocalMemoryCache(this)
-        inventory = PhoneInventoryScanner(this)
-        tts = TextToSpeech(this, this)
+        engine = JarvisAgentEngine.get(this)
+        JarvisTts.init(this)
 
-        buildUi()
+        buildModernChatUi()
 
         // Load cached inventory immediately, then refresh in background
-        val cachedSummary = inventory.loadFromDb()
-        updateInventoryBanner(cachedSummary)
+        engine.inventory.loadFromDb()
+        refreshStatusChips()
+
+        val welcome = buildString {
+            append("Namaste! Main Jarvis Pro (Autonomous Hybrid Agent) hoon.\n")
+            append("• Hardware: torch 2 sec, volume 50%, mute, alarm 7:30, timer 5 min, call/sms, wifi/bluetooth panel.\n")
+            append("• Screen Agent: youtube kholo, click <text>, type <text>, scroll down/up, screenshot, read screen.\n")
+            append("• Hybrid Brain: Offline .gguf model + optional Gemini Cloud fallback (Settings icon dabao).\n")
+            append("• Floating Orb: Upar 'Orb' dabakar kisi bhi app ke upar se Jarvis chalayein!")
+        }
+        addJarvisBubble("Ready", welcome, colCyan)
+
         runInventoryScan(silent = true)
 
-        val savedPath = prefs.getString("model_path", "").orEmpty()
-        if (savedPath.isNotEmpty() && File(savedPath).exists()) {
-            loadLocalModel(savedPath)
+        val savedPath = engine.getSavedModelPath()
+        if (savedPath.isNotEmpty() && File(savedPath).exists() && !JarvisAgentEngine.modelLoaded) {
+            loadModelAsync(savedPath)
+        }
+
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) {
+            setIntent(intent)
+            handleIncomingIntent(intent)
+        }
+    }
+
+    private fun handleIncomingIntent(i: Intent?) {
+        if (i?.getBooleanExtra(EXTRA_START_VOICE, false) == true) {
+            i.removeExtra(EXTRA_START_VOICE)
+            inputEt.postDelayed({ startVoiceInput() }, 180L)
         }
     }
 
     override fun onResume() {
         super.onResume()
-        updateInventoryBanner(inventory.getSummary())
+        refreshStatusChips()
+        updateHeaderButtons()
     }
 
-    private fun buildUi() {
+    private fun buildModernChatUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 32, 24, 24)
-            setBackgroundColor(bg)
+            setBackgroundColor(colBg)
         }
 
-        val top = LinearLayout(this).apply {
+        // 1. Modern Header Bar
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(14), dp(12), dp(12))
+            setBackgroundColor(colSurface)
+        }
+
+        val miniOrb = FrameLayout(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF00E5FF.toInt(), 0xFF6366F1.toInt(), 0xFF0F172A.toInt())
+            ).apply {
+                shape = GradientDrawable.OVAL
+                setStroke(dp(1), colCyan)
+            }
+        }
+        miniOrb.addView(
+            TextView(this).apply {
+                text = "J"
+                textSize = 16f
+                setTextColor(0xFFFFFFFF.toInt())
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+            },
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), 0, dp(6), 0)
+        }
+        val titleTv = TextView(this).apply {
+            text = "JARVIS PRO"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colWhite)
+            letterSpacing = 0.05f
+        }
+        subtitleTv = TextView(this).apply {
+            text = "● Autonomous Hybrid Agent"
+            textSize = 11f
+            setTextColor(colCyan)
+        }
+        titleCol.addView(titleTv)
+        titleCol.addView(subtitleTv)
+
+        orbToggleBtn = headerButton("Orb", colIndigo) { toggleOverlayOrb() }
+        muteBtn = headerButton(if (JarvisTts.isMuted()) "🔇" else "🔊", colCyan) {
+            val muted = JarvisTts.toggleMute(this)
+            muteBtn.text = if (muted) "🔇" else "🔊"
+            Toast.makeText(this, if (muted) "Voice replies muted" else "Voice replies ON", Toast.LENGTH_SHORT).show()
+        }
+        val settingsBtn = headerButton("⚙", colWhite) { showSettingsDialog() }
+
+        header.addView(miniOrb, LinearLayout.LayoutParams(dp(36), dp(36)))
+        header.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(orbToggleBtn, LinearLayout.LayoutParams(dp(50), dp(32)).apply { marginEnd = dp(5) })
+        header.addView(muteBtn, LinearLayout.LayoutParams(dp(38), dp(32)).apply { marginEnd = dp(5) })
+        header.addView(settingsBtn, LinearLayout.LayoutParams(dp(38), dp(32)))
+        root.addView(header)
+
+        // Subtle divider
+        root.addView(View(this).apply { setBackgroundColor(colBorder) }, LinearLayout.LayoutParams(-1, dp(1)))
+
+        // 2. Live Status Chips Bar (horizontal scroll)
+        val chipScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(colSurface)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val title = TextView(this).apply {
-            text = "JARVIS AGENT"
-            textSize = 20f
-            setTextColor(white)
-        }
-        scanBtn = Button(this).apply {
-            text = "Scan"
-            setOnClickListener { runInventoryScan(silent = false) }
-        }
-        permsBtn = Button(this).apply {
-            text = "Perms"
-            setOnClickListener { showPermissionsDialog() }
-        }
-        modelBtn = Button(this).apply {
-            text = "Model"
-            setOnClickListener { showModelDialog() }
-        }
-        top.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(scanBtn)
-        top.addView(permsBtn)
-        top.addView(modelBtn)
-        root.addView(top)
+        chipScroll.addView(chipRow)
+        root.addView(chipScroll)
 
-        status = TextView(this).apply {
-            text = "● Ready (Autonomous Offline Agent)"
-            setTextColor(accent)
-            textSize = 14f
-            setPadding(0, 10, 0, 2)
+        // 3. Scrollable Modern Chat History
+        chatScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            clipToPadding = false
         }
-        root.addView(status)
-
-        inventoryInfo = TextView(this).apply {
-            text = "Inventory loading…"
-            setTextColor(muted)
-            textSize = 12f
-            setPadding(0, 0, 0, 10)
+        chatList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        root.addView(inventoryInfo)
+        chatScroll.addView(chatList)
+        root.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        outputScroll = ScrollView(this)
-        output = TextView(this).apply {
-            text = buildString {
-                append("Namaste! Main Jarvis (Autonomous Offline AI Agent) hoon.\n")
-                append("• Direct commands: youtube kholo, back, home, recents, notifications, quick settings, screenshot, lock screen, scroll down/up, swipe left/right, click <text>, type <text>, read screen, find file <name>, battery, time, scan phone.\n")
-                append("• JSON actions: open_app, click_text, type_text, scroll, global_action, find_file, run_local_task.\n")
-                append("• Local .gguf model ke saath multi-step autonomous loop bhi chalega.")
-            }
-            textSize = 15f
-            setTextColor(white)
-            setPadding(20, 20, 20, 20)
-            setBackgroundColor(panel)
-            setTextIsSelectable(true)
+        // 4. Quick Action Pills Row
+        val quickScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(10), dp(6), dp(10), dp(4))
         }
-        outputScroll.addView(output)
-        root.addView(outputScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        input = EditText(this).apply {
-            hint = "Command, JSON action, ya sawal likhiye..."
-            setTextColor(white)
-            setHintTextColor(muted)
-            maxLines = 4
-        }
-        root.addView(input)
-
-        val btnRow = LinearLayout(this).apply {
+        val quickRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        micBtn = Button(this).apply {
-            text = "🎤 Speak"
+        val quickActions = listOf(
+            "Torch 2s" to "torch ko 2 second ke liye on karke off kar do",
+            "Battery" to "battery",
+            "Screen" to "read screen",
+            "Shot" to "screenshot",
+            "Wi-Fi" to "wifi panel",
+            "Scan" to "scan phone",
+            "Vol 50%" to "volume 50%"
+        )
+        for ((label, cmd) in quickActions) {
+            val pill = TextView(this).apply {
+                text = label
+                textSize = 12f
+                setTextColor(colWhite)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = roundRect(0xFF162235.toInt(), 16f, colBorder, 1)
+                setOnClickListener {
+                    inputEt.setText(cmd)
+                    submit()
+                }
+            }
+            quickRow.addView(
+                pill,
+                LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+            )
+        }
+        quickScroll.addView(quickRow)
+        root.addView(quickScroll)
+
+        // 5. Modern Bottom Composer with Pulsing Mic Orb
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(12))
+            setBackgroundColor(colSurface)
+        }
+
+        inputEt = EditText(this).apply {
+            hint = "Command, sawal, ya JSON action…"
+            textSize = 14f
+            setTextColor(colWhite)
+            setHintTextColor(0xFF64748B.toInt())
+            maxLines = 4
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = roundRect(colCard, 22f, colBorder, 1)
+        }
+
+        micBtn = FrameLayout(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF4F46E5.toInt(), 0xFF06B6D4.toInt())
+            ).apply {
+                shape = GradientDrawable.OVAL
+                setStroke(dp(2), colCyan)
+            }
+            elevation = dp(6).toFloat()
             setOnClickListener { startVoiceInput() }
         }
-        send = Button(this).apply {
-            text = "Run Jarvis"
+        micGlyph = TextView(this).apply {
+            text = "🎤"
+            textSize = 18f
+            gravity = Gravity.CENTER
+        }
+        micBtn.addView(
+            micGlyph,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        startMicPulse(fast = false)
+
+        sendBtn = Button(this).apply {
+            text = "➤"
+            textSize = 16f
+            setTextColor(0xFF080D18.toInt())
+            background = roundRect(colCyan, 22f)
+            setPadding(0, 0, 0, 0)
             setOnClickListener { submit() }
         }
-        btnRow.addView(micBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        btnRow.addView(send, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(btnRow)
+
+        composer.addView(inputEt, LinearLayout.LayoutParams(0, -2, 1f))
+        composer.addView(micBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+        composer.addView(sendBtn, LinearLayout.LayoutParams(dp(46), dp(44)).apply { marginStart = dp(6) })
+        root.addView(composer)
 
         setContentView(root)
     }
 
-    private fun updateInventoryBanner(summary: PhoneInventoryScanner.ScanSummary) {
-        val accText = if (JarvisAccessibilityService.isReady()) "ON" else "OFF"
-        val storageText = if (summary.storageReadable) "ON" else "OFF"
-        val modelText = if (modelLoaded) "ON" else "OFF"
-        inventoryInfo.text =
-            "Apps: ${summary.appCount} | Files: ${summary.fileCount} | Access: $accText | Storage: $storageText | LLM: $modelText"
+    private fun headerButton(label: String, textColor: Int, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 11f
+            isAllCaps = false
+            setTextColor(textColor)
+            setPadding(dp(4), 0, dp(4), 0)
+            background = roundRect(colCard, 12f, colBorder, 1)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun updateHeaderButtons() {
+        muteBtn.text = if (JarvisTts.isMuted()) "🔇" else "🔊"
+        orbToggleBtn.text = if (JarvisOverlayService.isRunning) "Orb●" else "Orb"
+        orbToggleBtn.setTextColor(if (JarvisOverlayService.isRunning) colGreen else colIndigo)
+    }
+
+    private fun startMicPulse(fast: Boolean) {
+        micPulseAnimator?.cancel()
+        micPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
+            micBtn,
+            PropertyValuesHolder.ofFloat("scaleX", 1f, if (fast) 1.14f else 1.06f, 1f),
+            PropertyValuesHolder.ofFloat("scaleY", 1f, if (fast) 1.14f else 1.06f, 1f),
+            PropertyValuesHolder.ofFloat("alpha", 1f, if (fast) 0.78f else 0.90f, 1f)
+        ).apply {
+            duration = if (fast) 650L else 1700L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
+    }
+
+    private fun refreshStatusChips() {
+        chipRow.removeAllViews()
+        val summary = engine.inventory.getSummary()
+        val accOn = JarvisAccessibilityService.isReady()
+        val storageOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+        val llmOn = JarvisAgentEngine.modelLoaded
+        val cloudOn = engine.hasCloudBrain()
+        val orbOn = JarvisOverlayService.isRunning
+        val micOn = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+        chipRow.addView(statusChip("Access", accOn) { engine.hardware.openSystemPanel("accessibility") })
+        chipRow.addView(statusChip("Storage", storageOn) { engine.hardware.openSystemPanel("storage") })
+        chipRow.addView(statusChip("LLM", llmOn) { showSettingsDialog() })
+        chipRow.addView(statusChip("Cloud", cloudOn) { showSettingsDialog() })
+        chipRow.addView(statusChip("Orb", orbOn) { toggleOverlayOrb() })
+        chipRow.addView(statusChip("Mic", micOn) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), audioPermRequestCode)
+        })
+        chipRow.addView(
+            infoChip("Apps ${summary.appCount} • Files ${summary.fileCount}") {
+                runInventoryScan(silent = false)
+            }
+        )
+        updateHeaderButtons()
+    }
+
+    private fun statusChip(name: String, on: Boolean, onClick: () -> Unit): TextView {
+        val dotColor = if (on) colGreen else colRed
+        val border = if (on) 0xFF1E4D3B.toInt() else 0xFF4C2328.toInt()
+        val bg = if (on) 0xFF0E231D.toInt() else 0xFF231316.toInt()
+        return TextView(this).apply {
+            text = "● $name"
+            textSize = 11f
+            setTextColor(dotColor)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = roundRect(bg, 14f, border, 1)
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+        }
+    }
+
+    private fun infoChip(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = "↻ $label"
+            textSize = 11f
+            setTextColor(colCyan)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = roundRect(0xFF0D222B.toInt(), 14f, 0xFF1C4654.toInt(), 1)
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+        }
+    }
+
+    private fun addUserBubble(text: String) {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(10)
+                leftMargin = dp(52)
+            }
+        }
+
+        val bubble = TextView(this).apply {
+            this.text = text
+            textSize = 14f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setTextIsSelectable(true)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF0E7490.toInt(), 0xFF1D4ED8.toInt())
+            ).apply {
+                cornerRadii = floatArrayOf(
+                    dp(18).toFloat(), dp(18).toFloat(),
+                    dp(18).toFloat(), dp(18).toFloat(),
+                    dp(4).toFloat(), dp(4).toFloat(),
+                    dp(18).toFloat(), dp(18).toFloat()
+                )
+            }
+        }
+
+        val meta = TextView(this).apply {
+            this.text = "You • ${timeNow()}"
+            textSize = 10f
+            setTextColor(colMuted)
+            setPadding(0, dp(3), dp(4), 0)
+        }
+
+        wrapper.addView(bubble)
+        wrapper.addView(meta)
+        chatList.addView(wrapper)
+        scrollToBottom()
+    }
+
+    private data class JarvisBubbleRef(
+        val badgeTv: TextView,
+        val bodyTv: TextView,
+        val metaTv: TextView
+    )
+
+    private fun addJarvisBubble(badge: String, text: String, badgeColor: Int): JarvisBubbleRef {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(12)
+                rightMargin = dp(40)
+            }
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply {
+                setColor(colCard)
+                setStroke(dp(1), colBorder)
+                cornerRadii = floatArrayOf(
+                    dp(18).toFloat(), dp(18).toFloat(),
+                    dp(18).toFloat(), dp(18).toFloat(),
+                    dp(18).toFloat(), dp(18).toFloat(),
+                    dp(4).toFloat(), dp(4).toFloat()
+                )
+            }
+        }
+
+        val badgeTv = TextView(this).apply {
+            this.text = badge.uppercase(Locale.ROOT)
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(badgeColor)
+            setPadding(0, 0, 0, dp(4))
+        }
+
+        val bodyTv = TextView(this).apply {
+            this.text = text
+            textSize = 14f
+            setTextColor(colWhite)
+            setLineSpacing(dp(2).toFloat(), 1.05f)
+            setTextIsSelectable(true)
+            setOnLongClickListener {
+                val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cb.setPrimaryClip(ClipData.newPlainText("Jarvis", this.text))
+                Toast.makeText(this@MainActivity, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                true
+            }
+        }
+
+        card.addView(badgeTv)
+        card.addView(bodyTv)
+
+        val metaTv = TextView(this).apply {
+            this.text = "Jarvis • ${timeNow()}"
+            textSize = 10f
+            setTextColor(colMuted)
+            setPadding(dp(4), dp(3), 0, 0)
+        }
+
+        wrapper.addView(card)
+        wrapper.addView(metaTv)
+        chatList.addView(wrapper)
+        scrollToBottom()
+        return JarvisBubbleRef(badgeTv, bodyTv, metaTv)
+    }
+
+    private fun scrollToBottom() {
+        chatScroll.post { chatScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun setBusy(isBusy: Boolean, subtitleText: String) {
+        busy = isBusy
+        sendBtn.isEnabled = !isBusy
+        inputEt.isEnabled = !isBusy
+        subtitleTv.text = subtitleText
+        subtitleTv.setTextColor(if (isBusy) colAmber else colCyan)
+        startMicPulse(fast = isBusy)
+    }
+
+    private fun submit() {
+        if (busy) return
+        val text = inputEt.text.toString().trim()
+        if (text.isEmpty()) {
+            inputEt.error = "Command likhiye"
+            return
+        }
+        inputEt.setText("")
+        hideKeyboard()
+
+        addUserBubble(text)
+        val pending = addJarvisBubble("Thinking", "Soch raha hoon…", colAmber)
+        setBusy(true, "● Executing agent loop…")
+
+        worker.execute {
+            val outcome = engine.processCommand(text) { progress, lines ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        subtitleTv.text = "● $progress"
+                        val display = buildString {
+                            append(progress)
+                            if (lines.isNotEmpty()) {
+                                append('\n')
+                                append(lines.joinToString("\n"))
+                            }
+                        }
+                        pending.bodyTv.text = display
+                        scrollToBottom()
+                    }
+                }
+            }
+
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    val color = when {
+                        !outcome.ok -> colRed
+                        outcome.healed -> colAmber
+                        outcome.provider.contains("Gemini", ignoreCase = true) -> colIndigo
+                        else -> colCyan
+                    }
+                    pending.badgeTv.text = outcome.provider.uppercase(Locale.ROOT)
+                    pending.badgeTv.setTextColor(color)
+                    pending.bodyTv.text = outcome.body
+                    pending.metaTv.text = "Jarvis • ${outcome.provider} • ${timeNow()}"
+                    scrollToBottom()
+                    refreshStatusChips()
+                    setBusy(false, "● Autonomous Hybrid Agent")
+
+                    if (outcome.speakText.isNotBlank()) {
+                        JarvisTts.speak(this, outcome.speakText)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun hideKeyboard() {
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(inputEt.windowToken, 0)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun startVoiceInput() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), audioPermRequestCode)
+            return
+        }
+        startMicPulse(fast = true)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Jarvis sun raha hai…")
+        }
+        try {
+            startActivityForResult(intent, voiceRequestCode)
+        } catch (_: Exception) {
+            startMicPulse(fast = false)
+            addJarvisBubble("Voice Error", "Speech recognition is phone par available nahi hai.", colRed)
+        }
+    }
+
+    private fun toggleOverlayOrb() {
+        if (JarvisOverlayService.isRunning) {
+            JarvisOverlayService.stop(this)
+            orbToggleBtn.postDelayed({ refreshStatusChips() }, 250L)
+            Toast.makeText(this, "Floating Orb band kar diya.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        if (!Settings.canDrawOverlays(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Overlay Permission Required")
+                .setMessage("YouTube/WhatsApp/Chrome ke upar floating orb dikhane ke liye 'Display over other apps' permission ON karein.")
+                .setPositiveButton("Open Settings") { _, _ ->
+                    engine.hardware.openSystemPanel("overlay")
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notifPermRequestCode)
+        }
+
+        try {
+            JarvisOverlayService.start(this)
+            orbToggleBtn.postDelayed({ refreshStatusChips() }, 350L)
+            Toast.makeText(this, "Floating Orb ON! Screen ke side mein dekho.", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            addJarvisBubble("Orb Error", "Floating orb start nahi hua: ${e.message}", colRed)
+        }
     }
 
     private fun runInventoryScan(silent: Boolean) {
         if (!silent) {
-            setStatus("● Scanning phone inventory…", accent)
+            subtitleTv.text = "● Scanning phone inventory…"
         }
         worker.execute {
             val summary = try {
-                inventory.scanAll()
+                engine.inventory.scanAll()
             } catch (e: Exception) {
                 if (!silent) {
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
-                            setStatus("● Scan error", warn)
-                            output.text = "Inventory scan failed: ${e.message}"
+                            addJarvisBubble("Scan Error", "Inventory scan failed: ${e.message}", colRed)
+                            subtitleTv.text = "● Autonomous Hybrid Agent"
                         }
                     }
                 }
@@ -222,54 +695,156 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    updateInventoryBanner(summary)
+                    refreshStatusChips()
+                    subtitleTv.text = "● Autonomous Hybrid Agent"
                     if (!silent) {
-                        val storageNote = if (summary.storageReadable) "" else
-                            "\nTip: Poora /sdcard/ scan karne ke liye 'Perms' se All Files Access ON karein."
-                        val msg = "Phone scan complete! ${summary.appCount} apps aur ${summary.fileCount} files/folders memory mein save ho gaye.$storageNote"
-                        setStatus("● Inventory Updated", accent)
-                        output.text = msg
-                        speak("Scan complete. ${summary.appCount} apps aur ${summary.fileCount} files mil gayi.")
+                        val tip = if (summary.storageReadable) "" else
+                            "\nTip: Poora /sdcard/ index karne ke liye Storage chip ON karein."
+                        val msg = "Phone scan complete! ${summary.appCount} apps aur ${summary.fileCount} files/folders memory mein save ho gaye.$tip"
+                        addJarvisBubble("Inventory", msg, colGreen)
+                        JarvisTts.speak(this, "Scan complete. ${summary.appCount} apps aur ${summary.fileCount} files mil gayi.")
                     }
                 }
             }
         }
     }
 
-    override fun onInit(initStatus: Int) {
-        if (initStatus == TextToSpeech.SUCCESS) {
-            val result = tts?.setLanguage(Locale("hi", "IN"))
-            ttsReady = result != TextToSpeech.LANG_MISSING_DATA &&
-                result != TextToSpeech.LANG_NOT_SUPPORTED
+    private fun loadModelAsync(path: String) {
+        subtitleTv.text = "● Loading offline model…"
+        worker.execute {
+            val ok = engine.loadLocalModel(path)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    refreshStatusChips()
+                    subtitleTv.text = "● Autonomous Hybrid Agent"
+                    addJarvisBubble(
+                        if (ok) "Offline LLM" else "Model Error",
+                        if (ok) "Offline .gguf model load ho gaya: $path"
+                        else "Model load fail hua (path check karein): $path",
+                        if (ok) colGreen else colRed
+                    )
+                }
+            }
         }
     }
 
-    private fun speak(text: String) {
-        if (ttsReady && text.isNotBlank()) {
-            tts?.speak(text.take(280), TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
+    private fun showSettingsDialog() {
+        val scroll = ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(8))
         }
-    }
 
-    private fun setStatus(text: String, color: Int) {
-        status.text = text
-        status.setTextColor(color)
-    }
+        // Offline Model section
+        box.addView(TextView(this).apply {
+            text = "1. Offline Local Brain (.gguf)"
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = 14f
+        })
+        val modelEt = EditText(this).apply {
+            hint = "/sdcard/Download/model.gguf"
+            setSingleLine(true)
+            setText(engine.getSavedModelPath())
+        }
+        box.addView(modelEt)
 
-    private fun startVoiceInput() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), audioPermRequestCode)
-            return
+        val foundModels = engine.inventory.findGgufModels()
+        if (foundModels.isNotEmpty()) {
+            box.addView(TextView(this).apply {
+                text = "Auto-detected .gguf files (tap to fill):"
+                textSize = 11f
+                setPadding(0, dp(4), 0, dp(4))
+            })
+            for (m in foundModels.take(4)) {
+                box.addView(Button(this).apply {
+                    text = m.name
+                    isAllCaps = false
+                    setOnClickListener { modelEt.setText(m.path) }
+                })
+            }
         }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Jarvis sun raha hai...")
+
+        // Optional Cloud Gemini fallback section
+        box.addView(TextView(this).apply {
+            text = "\n2. Optional Cloud Brain (Gemini Fallback)"
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = 14f
+        })
+        box.addView(TextView(this).apply {
+            text = "Heavy coding/planning ya offline model fail hone par automatic fallback. Key sirf phone mein local save hoti hai (empty chhod sakte ho)."
+            textSize = 11f
+            setPadding(0, dp(2), 0, dp(6))
+        })
+        val geminiKeyEt = EditText(this).apply {
+            hint = "Optional Gemini API Key (paste here)"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(engine.getGeminiApiKey())
         }
-        try {
-            startActivityForResult(intent, voiceRequestCode)
-        } catch (_: Exception) {
-            setStatus("● Voice input available nahi hai", warn)
+        box.addView(geminiKeyEt)
+
+        val geminiModelEt = EditText(this).apply {
+            hint = AiRouter.DEFAULT_GEMINI_MODEL
+            setSingleLine(true)
+            setText(engine.getGeminiModel())
         }
+        box.addView(geminiModelEt)
+
+        // Permissions quick row
+        box.addView(TextView(this).apply {
+            text = "\n3. Permissions & Actions"
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = 14f
+        })
+        val permsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        permsRow.addView(Button(this).apply {
+            text = "Access"
+            isAllCaps = false
+            setOnClickListener { engine.hardware.openSystemPanel("accessibility") }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        permsRow.addView(Button(this).apply {
+            text = "Storage"
+            isAllCaps = false
+            setOnClickListener { engine.hardware.openSystemPanel("storage") }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        permsRow.addView(Button(this).apply {
+            text = "Overlay"
+            isAllCaps = false
+            setOnClickListener { engine.hardware.openSystemPanel("overlay") }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(permsRow)
+
+        val clearChatBtn = Button(this).apply {
+            text = "Clear Chat & Cache"
+            isAllCaps = false
+            setOnClickListener {
+                chatList.removeAllViews()
+                engine.cache.clearMemory()
+                addJarvisBubble("Cleared", "Chat history aur local Q&A cache clear ho gaya.", colCyan)
+            }
+        }
+        box.addView(clearChatBtn)
+
+        scroll.addView(box)
+
+        AlertDialog.Builder(this)
+            .setTitle("Jarvis Pro Settings & Hybrid Brain")
+            .setView(scroll)
+            .setPositiveButton("Save & Load") { _, _ ->
+                val path = modelEt.text.toString().trim()
+                val key = geminiKeyEt.text.toString().trim()
+                val modelName = geminiModelEt.text.toString().trim().ifBlank { AiRouter.DEFAULT_GEMINI_MODEL }
+                engine.saveSettings(path, key, modelName)
+                refreshStatusChips()
+                if (path.isNotEmpty()) {
+                    loadModelAsync(path)
+                }
+                Toast.makeText(this, "Settings saved locally!", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     override fun onRequestPermissionsResult(
@@ -278,771 +853,33 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refreshStatusChips()
         if (requestCode == audioPermRequestCode &&
             grantResults.isNotEmpty() &&
             grantResults[0] == PackageManager.PERMISSION_GRANTED
         ) {
             startVoiceInput()
         } else if (requestCode == audioPermRequestCode) {
-            setStatus("● Microphone permission required", warn)
+            Toast.makeText(this, "Mic permission denied.", Toast.LENGTH_SHORT).show()
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        startMicPulse(fast = false)
         if (requestCode == voiceRequestCode && resultCode == RESULT_OK && data != null) {
             val matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val spokenText = matches?.firstOrNull().orEmpty().trim()
-            if (spokenText.isNotEmpty()) {
-                input.setText(spokenText)
+            val spoken = matches?.firstOrNull().orEmpty().trim()
+            if (spoken.isNotEmpty()) {
+                inputEt.setText(spoken)
                 submit()
             }
         }
     }
 
-    private fun submit() {
-        val userText = input.text.toString().trim()
-        if (userText.isBlank()) {
-            input.error = "Command ya sawal likhiye"
-            return
-        }
-        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
-            .hideSoftInputFromWindow(input.windowToken, 0)
-
-        setUiBusy(true)
-        setStatus("● Executing…", accent)
-        output.text = "Command: $userText\n\nProcessing…"
-
-        worker.execute {
-            runAutonomousPipeline(userText)
-        }
-    }
-
-    private fun setUiBusy(busy: Boolean) {
-        send.isEnabled = !busy
-        micBtn.isEnabled = !busy
-        scanBtn.isEnabled = !busy
-        input.isEnabled = !busy
-    }
-
-    private fun runAutonomousPipeline(userInput: String) {
-        // 1. Check if user directly passed structured JSON action(s)
-        val directJsonActions = parseJsonActions(userInput)
-        if (directJsonActions.isNotEmpty()) {
-            executeActionBatch(userInput, directJsonActions, sourceLabel = "JSON Action")
-            return
-        }
-
-        // 2. Check fast offline natural/Hinglish/English command parser
-        val parsedLocal = parseDirectVoiceCommand(userInput)
-        if (parsedLocal != null) {
-            executeActionBatch(userInput, listOf(parsedLocal), sourceLabel = "Local Action")
-            return
-        }
-
-        // 3. Check local Q&A cache
-        val hit = try {
-            cache.find(userInput)
-        } catch (_: Exception) {
-            null
-        }
-        if (hit != null) {
-            finishUi(userInput, hit.answer, hit.provider, ok = true, speakText = hit.answer)
-            return
-        }
-
-        // 4. Run autonomous LlamaEngine JSON action loop if offline model is loaded
-        if (!modelLoaded) {
-            val msg = buildString {
-                append("Yeh direct local command match nahi hui aur offline .gguf model load nahi hua hai.\n")
-                append("• Upar 'Model' button se .gguf file load karein.\n")
-                append("• Ya direct JSON command try karein, jaise:\n")
-                append("  {\"action\":\"open_app\",\"app\":\"youtube\"}\n")
-                append("  {\"action\":\"global_action\",\"name\":\"screenshot\"}\n")
-                append("  {\"action\":\"scroll\",\"direction\":\"down\"}")
-            }
-            finishUi(userInput, msg, "No Model", ok = false, speakText = null)
-            return
-        }
-
-        val logLines = mutableListOf<String>()
-        var lastObservation = ""
-        var finalSpeak = ""
-        var overallOk = true
-        val executedHistory = mutableSetOf<String>()
-
-        for (step in 1..maxAutonomousSteps) {
-            val prompt = buildLlamaAgentPrompt(userInput, step, lastObservation)
-            postLog(userInput, "Step $step/$maxAutonomousSteps: Soch raha hoon…", logLines)
-
-            val raw = try {
-                LlamaEngine.generate(prompt).trim()
-            } catch (e: Exception) {
-                overallOk = false
-                logLines.add("Step $step Error: ${e.message}")
-                break
-            }
-
-            if (raw.isEmpty() || raw.startsWith("Model load nahi") || raw.startsWith("Decode error")) {
-                overallOk = false
-                logLines.add("Step $step LLM issue: ${raw.ifEmpty { "Empty response" }}")
-                break
-            }
-
-            val actions = parseJsonActions(raw)
-            if (actions.isEmpty()) {
-                // Plain conversational answer from LlamaEngine
-                logLines.add(raw)
-                finalSpeak = raw
-                try {
-                    cache.save(userInput, raw, "Local Llama")
-                } catch (_: Exception) {
-                }
-                break
-            }
-
-            var stopLoop = false
-            for (cmd in actions) {
-                if (cmd.action == "reply" || cmd.action == "done" || cmd.action == "speak") {
-                    val replyMsg = cmd.params.optString("text",
-                        cmd.params.optString("message", cmd.params.optString("reply", "Done.")))
-                    logLines.add("Jarvis: $replyMsg")
-                    finalSpeak = replyMsg
-                    stopLoop = true
-                    break
-                }
-
-                val sig = "${cmd.action}:${cmd.params}"
-                if (!executedHistory.add(sig) && cmd.action != "scroll") {
-                    logLines.add("Loop guard: repeated action skipped (${cmd.action})")
-                    stopLoop = true
-                    break
-                }
-
-                val result = executeSingleAction(cmd)
-                logLines.add("Step $step [${cmd.action}]: ${result.message}")
-                lastObservation = result.message
-                finalSpeak = result.message
-                postLog(userInput, "Running step $step…", logLines)
-
-                if (!result.ok) {
-                    overallOk = false
-                    if (result.needsAccessibility) {
-                        stopLoop = true
-                        break
-                    }
-                } else {
-                    val doneFlag = cmd.params.optBoolean("done", false)
-                    if (doneFlag) {
-                        stopLoop = true
-                        break
-                    }
-                    // Allow target app/UI to settle before next autonomous step
-                    sleepQuietly(if (cmd.action == "open_app") 750L else 420L)
-                }
-            }
-
-            if (stopLoop) break
-        }
-
-        val combined = logLines.joinToString("\n").ifBlank { "Koi action execute nahi hua." }
-        finishUi(userInput, combined, "Autonomous Loop", ok = overallOk, speakText = finalSpeak)
-    }
-
-    private fun executeActionBatch(userInput: String, actions: List<ActionCommand>, sourceLabel: String) {
-        val logLines = mutableListOf<String>()
-        var overallOk = true
-        var lastSpeak = ""
-
-        for ((idx, cmd) in actions.withIndex()) {
-            val result = executeSingleAction(cmd)
-            logLines.add(
-                if (actions.size > 1) "${idx + 1}. [${cmd.action}] ${result.message}"
-                else result.message
-            )
-            lastSpeak = result.message
-            if (!result.ok) {
-                overallOk = false
-                if (result.needsAccessibility) break
-            } else if (idx < actions.lastIndex) {
-                sleepQuietly(if (cmd.action == "open_app") 700L else 400L)
-            }
-        }
-
-        finishUi(
-            userInput = userInput,
-            body = logLines.joinToString("\n"),
-            statusLabel = sourceLabel,
-            ok = overallOk,
-            speakText = lastSpeak
-        )
-    }
-
-    private fun executeSingleAction(cmd: ActionCommand): ActionResult {
-        val p = cmd.params
-        return when (cmd.action) {
-            "open_app" -> {
-                val target = p.optString("app",
-                    p.optString("name", p.optString("package", p.optString("target", "")))).trim()
-                if (target.isEmpty()) return ActionResult(false, "App ka naam missing hai.")
-                openAppSmart(target)
-            }
-
-            "click_text" -> {
-                val text = p.optString("text", p.optString("target", p.optString("label", ""))).trim()
-                if (text.isEmpty()) return ActionResult(false, "Click karne ke liye text missing hai.")
-                val service = JarvisAccessibilityService.instance
-                    ?: return ActionResult(
-                        false,
-                        "Accessibility Service OFF hai. 'Perms' button se ON karein.",
-                        needsAccessibility = true
-                    )
-                val ok = service.clickByText(text)
-                if (ok) ActionResult(true, "'$text' par click kar diya.")
-                else ActionResult(false, "Screen par '$text' nahi mila.")
-            }
-
-            "type_text" -> {
-                val text = p.optString("text", p.optString("value", "")).trim()
-                val field = p.optString("field", p.optString("hint", "")).ifBlank { null }
-                val submit = p.optBoolean("submit", false)
-                if (text.isEmpty()) return ActionResult(false, "Type karne ke liye text missing hai.")
-                val service = JarvisAccessibilityService.instance
-                    ?: return ActionResult(
-                        false,
-                        "Accessibility Service OFF hai. 'Perms' button se ON karein.",
-                        needsAccessibility = true
-                    )
-                val ok = service.typeText(text, field, submit)
-                if (ok) ActionResult(true, "'$text' type kar diya${if (submit) " aur submit kiya." else "."}")
-                else ActionResult(false, "Input box nahi mila ya text type nahi ho paya.")
-            }
-
-            "scroll", "swipe" -> {
-                val dir = p.optString("direction", p.optString("dir", p.optString("target", "down")))
-                val service = JarvisAccessibilityService.instance
-                    ?: return ActionResult(
-                        false,
-                        "Accessibility Service OFF hai. 'Perms' button se ON karein.",
-                        needsAccessibility = true
-                    )
-                val ok = if (cmd.action == "swipe") service.swipe(dir) else service.scroll(dir)
-                if (ok) ActionResult(true, "$dir direction mein ${cmd.action} kar diya.")
-                else ActionResult(false, "$dir direction mein ${cmd.action} fail hua.")
-            }
-
-            "global_action" -> {
-                val name = p.optString("name",
-                    p.optString("action_name", p.optString("target", p.optString("command", "")))).trim()
-                if (name.isEmpty()) return ActionResult(false, "Global action name missing hai.")
-                val service = JarvisAccessibilityService.instance
-                    ?: return ActionResult(
-                        false,
-                        "Accessibility Service OFF hai. 'Perms' button se ON karein.",
-                        needsAccessibility = true
-                    )
-                val ok = service.performGlobalActionByName(name)
-                if (ok) ActionResult(true, "Global action '$name' execute ho gaya.")
-                else ActionResult(false, "Global action '$name' support nahi hua ya fail hua.")
-            }
-
-            "find_file" -> {
-                val query = p.optString("query", p.optString("name", p.optString("target", ""))).trim()
-                val matches = inventory.findFiles(query, limit = 8)
-                if (matches.isEmpty()) {
-                    ActionResult(false, "'$query' se matching koi file nahi mili. Pehle 'Scan' try karein.")
-                } else {
-                    val listing = matches.joinToString("\n") { f ->
-                        val type = if (f.isDir) "[DIR]" else "[FILE]"
-                        "$type ${f.path}"
-                    }
-                    ActionResult(true, "${matches.size} results mile:\n$listing")
-                }
-            }
-
-            "run_local_task" -> {
-                val task = p.optString("task", p.optString("name", p.optString("target", "")))
-                    .trim()
-                    .lowercase(Locale.ROOT)
-                runLocalTask(task)
-            }
-
-            else -> ActionResult(false, "Unknown action: ${cmd.action}")
-        }
-    }
-
-    private fun openAppSmart(query: String): ActionResult {
-        val matched = inventory.findApp(query)
-        val pkg = matched?.packageName ?: query
-        val label = matched?.appName ?: query
-
-        val launchIntent = try {
-            packageManager.getLaunchIntentForPackage(pkg)
-        } catch (_: Exception) {
-            null
-        } ?: return ActionResult(false, "'$query' app phone mein install nahi mila.")
-
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return try {
-            startActivity(launchIntent)
-            ActionResult(true, "$label khol raha hoon ($pkg).")
-        } catch (e: Exception) {
-            ActionResult(false, "$label open nahi ho paya: ${e.message}")
-        }
-    }
-
-    private fun runLocalTask(task: String): ActionResult {
-        return when (task) {
-            "time", "samay" -> {
-                val now = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
-                ActionResult(true, "Abhi samay $now hua hai.")
-            }
-
-            "date", "tarikh" -> {
-                val today = SimpleDateFormat("EEEE, dd MMM yyyy", Locale.getDefault()).format(Date())
-                ActionResult(true, "Aaj ki date $today hai.")
-            }
-
-            "battery" -> {
-                val bm = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                val level = bm?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-                val scale = bm?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-                val statusCode = bm?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-                val charging = statusCode == BatteryManager.BATTERY_STATUS_CHARGING ||
-                    statusCode == BatteryManager.BATTERY_STATUS_FULL
-                if (level >= 0 && scale > 0) {
-                    val pct = (level * 100) / scale
-                    val state = if (charging) " (charging)" else ""
-                    ActionResult(true, "Phone ki battery abhi $pct%$state hai.")
-                } else {
-                    ActionResult(false, "Battery level read nahi ho paya.")
-                }
-            }
-
-            "scan_phone", "rescan", "scan" -> {
-                val s = inventory.scanAll()
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) updateInventoryBanner(s)
-                }
-                ActionResult(true, "Scan complete: ${s.appCount} apps aur ${s.fileCount} files indexed.")
-            }
-
-            "read_screen", "screen" -> {
-                val service = JarvisAccessibilityService.instance
-                    ?: return ActionResult(
-                        false,
-                        "Accessibility Service OFF hai. 'Perms' se ON karein.",
-                        needsAccessibility = true
-                    )
-                val summary = service.readUiTreeSummary(maxItems = 25)
-                ActionResult(true, "Screen (${JarvisAccessibilityService.lastPackageName}):\n$summary")
-            }
-
-            "list_apps" -> {
-                val apps = inventory.cachedApps
-                if (apps.isEmpty()) {
-                    inventory.scanApps()
-                }
-                val current = inventory.cachedApps
-                val preview = current.take(25).joinToString(", ") { it.appName }
-                ActionResult(true, "Total ${current.size} apps mile: $preview")
-            }
-
-            "list_models" -> {
-                val models = inventory.findGgufModels()
-                if (models.isEmpty()) {
-                    ActionResult(false, "Koi .gguf model file /sdcard/ mein nahi mili.")
-                } else {
-                    ActionResult(true, "GGUF Models:\n" + models.joinToString("\n") { it.path })
-                }
-            }
-
-            "open_accessibility" -> {
-                openIntentSafely(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                ActionResult(true, "Accessibility settings khol raha hoon.")
-            }
-
-            "open_storage" -> {
-                openStorageSettings()
-                ActionResult(true, "Storage permission settings khol raha hoon.")
-            }
-
-            "open_overlay" -> {
-                openOverlaySettings()
-                ActionResult(true, "Overlay permission settings khol raha hoon.")
-            }
-
-            else -> ActionResult(false, "Unknown local task: $task")
-        }
-    }
-
-    private fun parseDirectVoiceCommand(raw: String): ActionCommand? {
-        val text = raw.trim()
-        val q = text.lowercase(Locale.ROOT)
-
-        return when {
-            // Local tasks
-            "time" in q || "samay" in q || "kitne baje" in q ->
-                ActionCommand("run_local_task", JSONObject().put("task", "time"))
-            "date" in q || "tarikh" in q || "aaj kya din" in q ->
-                ActionCommand("run_local_task", JSONObject().put("task", "date"))
-            "battery" in q ->
-                ActionCommand("run_local_task", JSONObject().put("task", "battery"))
-            "scan phone" in q || "rescan" in q || "refresh apps" in q || "apps scan" in q ->
-                ActionCommand("run_local_task", JSONObject().put("task", "scan_phone"))
-            "read screen" in q || "screen padho" in q || "screen par kya hai" in q ->
-                ActionCommand("run_local_task", JSONObject().put("task", "read_screen"))
-            "list apps" in q || "kitne apps" in q || "all apps" in q ->
-                ActionCommand("run_local_task", JSONObject().put("task", "list_apps"))
-            "list models" in q || "find model" in q || "gguf" in q ->
-                ActionCommand("run_local_task", JSONObject().put("task", "list_models"))
-
-            // Global actions
-            q in setOf("home", "go home", "home jao", "ghar") ->
-                ActionCommand("global_action", JSONObject().put("name", "home"))
-            q in setOf("back", "go back", "peeche", "piche", "wapas") ->
-                ActionCommand("global_action", JSONObject().put("name", "back"))
-            q in setOf("recents", "recent", "recent apps", "overview") ->
-                ActionCommand("global_action", JSONObject().put("name", "recents"))
-            q in setOf("notifications", "notification", "open notifications", "notification kholo") ->
-                ActionCommand("global_action", JSONObject().put("name", "notifications"))
-            "quick settings" in q || "control center" in q ->
-                ActionCommand("global_action", JSONObject().put("name", "quick_settings"))
-            "lock screen" in q || q == "lock phone" ->
-                ActionCommand("global_action", JSONObject().put("name", "lock_screen"))
-            "screenshot" in q || "screen shot" in q ->
-                ActionCommand("global_action", JSONObject().put("name", "screenshot"))
-
-            // Scroll / Swipe
-            "scroll down" in q || "neeche scroll" in q || "niche scroll" in q || "neeche jao" in q ->
-                ActionCommand("scroll", JSONObject().put("direction", "down"))
-            "scroll up" in q || "upar scroll" in q || "upar jao" in q ->
-                ActionCommand("scroll", JSONObject().put("direction", "up"))
-            "swipe left" in q || "left swipe" in q || "baye swipe" in q ->
-                ActionCommand("swipe", JSONObject().put("direction", "left"))
-            "swipe right" in q || "right swipe" in q || "daye swipe" in q ->
-                ActionCommand("swipe", JSONObject().put("direction", "right"))
-
-            // Click commands
-            q.startsWith("click ") -> {
-                val target = text.substring(6).trim()
-                ActionCommand("click_text", JSONObject().put("text", target))
-            }
-            q.endsWith(" par click") -> {
-                val target = text.substring(0, text.length - " par click".length).trim()
-                ActionCommand("click_text", JSONObject().put("text", target))
-            }
-            q.endsWith(" dabao") -> {
-                val target = text.substring(0, text.length - " dabao".length).trim()
-                ActionCommand("click_text", JSONObject().put("text", target))
-            }
-
-            // Type commands
-            q.startsWith("type ") -> {
-                val value = text.substring(5).trim()
-                ActionCommand("type_text", JSONObject().put("text", value))
-            }
-            q.startsWith("likho ") -> {
-                val value = text.substring(6).trim()
-                ActionCommand("type_text", JSONObject().put("text", value))
-            }
-
-            // Find file commands
-            q.startsWith("find file ") -> {
-                val query = text.substring("find file ".length).trim()
-                ActionCommand("find_file", JSONObject().put("query", query))
-            }
-            q.startsWith("search file ") -> {
-                val query = text.substring("search file ".length).trim()
-                ActionCommand("find_file", JSONObject().put("query", query))
-            }
-            q.startsWith("file dhundo ") -> {
-                val query = text.substring("file dhundo ".length).trim()
-                ActionCommand("find_file", JSONObject().put("query", query))
-            }
-
-            // Dynamic Open App commands (works with ALL scanned apps!)
-            q.startsWith("open ") -> {
-                val appName = text.substring(5).trim()
-                if (appName.isNotEmpty()) ActionCommand("open_app", JSONObject().put("app", appName))
-                else null
-            }
-            q.endsWith(" kholo") -> {
-                val appName = text.substring(0, text.length - " kholo".length).trim()
-                if (appName.isNotEmpty()) ActionCommand("open_app", JSONObject().put("app", appName))
-                else null
-            }
-            q.endsWith(" chalao") -> {
-                val appName = text.substring(0, text.length - " chalao".length).trim()
-                if (appName.isNotEmpty()) ActionCommand("open_app", JSONObject().put("app", appName))
-                else null
-            }
-
-            else -> null
-        }
-    }
-
-    private fun parseJsonActions(raw: String): List<ActionCommand> {
-        val cleaned = raw
-            .replace("```json", "")
-            .replace("```", "")
-            .trim()
-
-        val result = mutableListOf<ActionCommand>()
-
-        // 1. Try JSON array first
-        val arrStart = cleaned.indexOf('[')
-        val arrEnd = cleaned.lastIndexOf(']')
-        if (arrStart >= 0 && arrEnd > arrStart) {
-            try {
-                val arr = JSONArray(cleaned.substring(arrStart, arrEnd + 1))
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val action = normalizeActionName(obj.optString("action", obj.optString("tool", "")))
-                    if (action.isNotEmpty()) {
-                        result.add(ActionCommand(action, obj))
-                    }
-                }
-                if (result.isNotEmpty()) return result
-            } catch (_: Exception) {
-            }
-        }
-
-        // 2. Try single JSON object
-        val objStart = cleaned.indexOf('{')
-        val objEnd = cleaned.lastIndexOf('}')
-        if (objStart >= 0 && objEnd > objStart) {
-            try {
-                val obj = JSONObject(cleaned.substring(objStart, objEnd + 1))
-                val nestedArr = obj.optJSONArray("actions")
-                if (nestedArr != null) {
-                    for (i in 0 until nestedArr.length()) {
-                        val item = nestedArr.optJSONObject(i) ?: continue
-                        val action = normalizeActionName(item.optString("action", item.optString("tool", "")))
-                        if (action.isNotEmpty()) {
-                            result.add(ActionCommand(action, item))
-                        }
-                    }
-                    if (result.isNotEmpty()) return result
-                }
-
-                val action = normalizeActionName(obj.optString("action", obj.optString("tool", "")))
-                if (action.isNotEmpty()) {
-                    result.add(ActionCommand(action, obj))
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        return result
-    }
-
-    private fun normalizeActionName(raw: String): String {
-        return raw.trim().lowercase(Locale.ROOT).replace('-', '_').replace(' ', '_')
-    }
-
-    private fun buildLlamaAgentPrompt(goal: String, step: Int, lastObservation: String): String {
-        val invCtx = inventory.buildCompactPromptContext(goal)
-        val screenCtx = JarvisAccessibilityService.instance?.getCompactScreenContext(240)
-            ?: "Screen: accessibility off"
-
-        return buildString {
-            append("You are Jarvis offline Android agent. Reply ONLY with compact JSON action or short Hinglish answer.\n")
-            append("Actions: ")
-            append("{\"action\":\"open_app\",\"app\":\"name\"}, ")
-            append("{\"action\":\"click_text\",\"text\":\"btn\"}, ")
-            append("{\"action\":\"type_text\",\"text\":\"val\",\"submit\":true}, ")
-            append("{\"action\":\"scroll\",\"direction\":\"down\"}, ")
-            append("{\"action\":\"global_action\",\"name\":\"home|back|recents|notifications|quick_settings|lock_screen|screenshot\"}, ")
-            append("{\"action\":\"find_file\",\"query\":\"name\"}, ")
-            append("{\"action\":\"run_local_task\",\"task\":\"time|date|battery|scan_phone|read_screen\"}, ")
-            append("{\"action\":\"reply\",\"text\":\"msg\"}.\n")
-            append(invCtx).append('\n')
-            append(screenCtx).append('\n')
-            if (lastObservation.isNotEmpty()) {
-                append("LastResult: ").append(lastObservation.take(140)).append('\n')
-            }
-            append("Step:$step Goal:$goal\nJSON:")
-        }
-    }
-
-    private fun postLog(userInput: String, statusText: String, logLines: List<String>) {
-        val preview = logLines.joinToString("\n")
-        runOnUiThread {
-            if (!isFinishing && !isDestroyed) {
-                setStatus("● $statusText", accent)
-                output.text = "Command: $userInput\n\n$preview"
-                outputScroll.post { outputScroll.fullScroll(ScrollView.FOCUS_DOWN) }
-            }
-        }
-    }
-
-    private fun finishUi(
-        userInput: String,
-        body: String,
-        statusLabel: String,
-        ok: Boolean,
-        speakText: String?
-    ) {
-        runOnUiThread {
-            if (!isFinishing && !isDestroyed) {
-                setStatus("● $statusLabel", if (ok) accent else warn)
-                output.text = "Command: $userInput\n\n$body"
-                updateInventoryBanner(inventory.getSummary())
-                if (ok && !speakText.isNullOrBlank()) {
-                    speak(speakText)
-                }
-                setUiBusy(false)
-            }
-        }
-    }
-
-    private fun showPermissionsDialog() {
-        val accOn = JarvisAccessibilityService.isReady()
-        val storageOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else {
-            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        }
-        val overlayOn = Settings.canDrawOverlays(this)
-        val audioOn = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-
-        val items = arrayOf(
-            "Accessibility Service: ${if (accOn) "ON" else "OFF (Tap to enable)"}",
-            "All Files Access (/sdcard/): ${if (storageOn) "ON" else "OFF (Tap to enable)"}",
-            "Overlay Permission: ${if (overlayOn) "ON" else "OFF (Tap to enable)"}",
-            "Microphone (RECORD_AUDIO): ${if (audioOn) "ON" else "OFF (Tap to grant)"}"
-        )
-
-        AlertDialog.Builder(this)
-            .setTitle("Jarvis Permissions")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> openIntentSafely(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    1 -> openStorageSettings()
-                    2 -> openOverlaySettings()
-                    3 -> requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), audioPermRequestCode)
-                }
-            }
-            .setPositiveButton("Close", null)
-            .show()
-    }
-
-    private fun openStorageSettings() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val pkgIntent = Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            if (!openIntentSafely(pkgIntent)) {
-                openIntentSafely(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-            }
-        } else {
-            val appIntent = Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:$packageName")
-            )
-            openIntentSafely(appIntent)
-        }
-    }
-
-    private fun openOverlaySettings() {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:$packageName")
-        )
-        openIntentSafely(intent)
-    }
-
-    private fun openIntentSafely(intent: Intent): Boolean {
-        return try {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun showModelDialog() {
-        val currentPath = prefs.getString("model_path", "/sdcard/Download/model.gguf").orEmpty()
-        val foundModels = inventory.findGgufModels()
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 16, 32, 8)
-        }
-
-        val edit = EditText(this).apply {
-            hint = "/sdcard/Download/llama.gguf"
-            setSingleLine(true)
-            setText(currentPath)
-        }
-        container.addView(edit)
-
-        if (foundModels.isNotEmpty()) {
-            val hintTv = TextView(this).apply {
-                text = "Found .gguf models (tap to select):"
-                textSize = 12f
-                setPadding(0, 14, 0, 6)
-            }
-            container.addView(hintTv)
-
-            for (m in foundModels.take(4)) {
-                val b = Button(this).apply {
-                    text = m.name
-                    setOnClickListener { edit.setText(m.path) }
-                }
-                container.addView(b)
-            }
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Offline GGUF Model Path")
-            .setMessage("Apni .gguf model file ka path daalein ya neeche se choose karein:")
-            .setView(container)
-            .setPositiveButton("Load Model") { _, _ ->
-                val path = edit.text.toString().trim()
-                prefs.edit().putString("model_path", path).apply()
-                loadLocalModel(path)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun loadLocalModel(path: String) {
-        setStatus("● Loading Model…", accent)
-        worker.execute {
-            val ok = try {
-                if (File(path).exists()) LlamaEngine.loadModel(path) else false
-            } catch (_: Exception) {
-                false
-            }
-            modelLoaded = ok
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    updateInventoryBanner(inventory.getSummary())
-                    if (ok) {
-                        setStatus("● Offline Model Ready", accent)
-                    } else {
-                        setStatus("● Model load failed (check path)", warn)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun sleepQuietly(ms: Long) {
-        try {
-            Thread.sleep(ms)
-        } catch (_: InterruptedException) {
-        }
-    }
-
     override fun onDestroy() {
-        tts?.stop()
-        tts?.shutdown()
+        micPulseAnimator?.cancel()
         worker.shutdown()
         super.onDestroy()
     }

@@ -213,6 +213,42 @@ class JarvisAccessibilityService : AccessibilityService() {
         return false
     }
 
+    fun clickByFuzzyText(target: String): Boolean {
+        val cleaned = target
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isEmpty()) return false
+
+        val tokens = cleaned.split(' ')
+            .filter { it.length >= 3 }
+            .sortedByDescending { it.length }
+
+        for (token in tokens) {
+            if (clickByText(token)) return true
+        }
+        return false
+    }
+
+    fun hasScrollableNode(): Boolean {
+        val root = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        return checkScrollable(root, 0)
+    }
+
+    private fun checkScrollable(node: AccessibilityNodeInfo?, depth: Int): Boolean {
+        if (node == null || depth > MAX_TREE_DEPTH) return false
+        if (node.isScrollable) return true
+        for (i in 0 until node.childCount) {
+            if (checkScrollable(node.getChild(i), depth + 1)) return true
+        }
+        return false
+    }
+
     private fun findBestMatchingNode(
         root: AccessibilityNodeInfo,
         qLower: String,

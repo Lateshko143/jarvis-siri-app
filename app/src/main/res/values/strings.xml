@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">Jarvis</string>
-    <string name="accessibility_desc">Jarvis screen reading and smart control service.</string>
+    <string name="app_name">Jarvis Pro</string>
+    <string name="accessibility_desc">Jarvis autonomous screen reading, gestures, and smart control service.</string>
 </resources>
