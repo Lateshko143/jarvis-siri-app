@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Jarvis Pro</string>
-    <string name="accessibility_desc">Jarvis autonomous screen reading, gestures, and smart control service.</string>
+    <string name="tile_label">Jarvis Orb</string>
+    <string name="accessibility_desc">Jarvis autonomous screen reading, gestures, safe assisted mode, and smart control service.</string>
 </resources>

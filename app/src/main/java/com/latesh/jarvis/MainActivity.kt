@@ -24,6 +24,7 @@ import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -41,10 +42,12 @@ class MainActivity : Activity() {
 
     companion object {
         const val EXTRA_START_VOICE = "com.latesh.jarvis.EXTRA_START_VOICE"
+        const val EXTRA_OPEN_TODAY = "com.latesh.jarvis.EXTRA_OPEN_TODAY"
     }
 
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var engine: JarvisAgentEngine
+    private lateinit var voiceManager: JarvisVoiceManager
 
     private lateinit var chipRow: LinearLayout
     private lateinit var chatScroll: ScrollView
@@ -52,8 +55,7 @@ class MainActivity : Activity() {
     private lateinit var inputEt: EditText
     private lateinit var sendBtn: Button
     private lateinit var micBtn: FrameLayout
-    private lateinit var micGlyph: TextView
-    private lateinit var muteBtn: Button
+    private lateinit var modeBtn: Button
     private lateinit var orbToggleBtn: Button
     private lateinit var subtitleTv: TextView
 
@@ -63,9 +65,11 @@ class MainActivity : Activity() {
     private val voiceRequestCode = 1001
     private val audioPermRequestCode = 1002
     private val notifPermRequestCode = 1003
+    private val btPermRequestCode = 1004
+    private val locPermRequestCode = 1005
 
-    // Dark theme palette
-    private val colBg = 0xFF080D18.toInt()
+    // Dark obsidian theme palette
+    private val colBg = 0xFF070B14.toInt()
     private val colSurface = 0xFF0F172A.toInt()
     private val colCard = 0xFF141E30.toInt()
     private val colBorder = 0xFF26354D.toInt()
@@ -79,14 +83,9 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun roundRect(
-        fillColor: Int,
-        radiusDp: Float,
-        strokeColor: Int = 0,
-        strokeDp: Int = 0
-    ): GradientDrawable {
+    private fun roundRect(fill: Int, radiusDp: Float, strokeColor: Int = 0, strokeDp: Int = 0): GradientDrawable {
         return GradientDrawable().apply {
-            setColor(fillColor)
+            setColor(fill)
             cornerRadius = radiusDp * resources.displayMetrics.density
             if (strokeDp > 0) setStroke(dp(strokeDp), strokeColor)
         }
@@ -99,20 +98,39 @@ class MainActivity : Activity() {
         engine = JarvisAgentEngine.get(this)
         JarvisTts.init(this)
 
-        buildModernChatUi()
+        voiceManager = JarvisVoiceManager(
+            context = this,
+            onResult = { spoken ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        inputEt.setText(spoken)
+                        submit(fromVoice = true)
+                    }
+                }
+            },
+            onState = { listening, statusMsg ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        subtitleTv.text = "● $statusMsg"
+                        subtitleTv.setTextColor(if (listening) colGreen else colCyan)
+                        startMicPulse(fast = listening)
+                    }
+                }
+            }
+        )
 
-        // Load cached inventory immediately, then refresh in background
+        buildModernChatUi()
         engine.inventory.loadFromDb()
         refreshStatusChips()
 
         val welcome = buildString {
-            append("Namaste! Main Jarvis Pro (Autonomous Hybrid Agent) hoon.\n")
-            append("• Hardware: torch 2 sec, volume 50%, mute, alarm 7:30, timer 5 min, call/sms, wifi/bluetooth panel.\n")
-            append("• Screen Agent: youtube kholo, click <text>, type <text>, scroll down/up, screenshot, read screen.\n")
-            append("• Hybrid Brain: Offline .gguf model + optional Gemini Cloud fallback (Settings icon dabao).\n")
-            append("• Floating Orb: Upar 'Orb' dabakar kisi bhi app ke upar se Jarvis chalayein!")
+            append("Namaste! Jarvis Pro v2.0 (Autonomous Life OS) ready hai.\n")
+            append("• Strict Hybrid Brain: Short commands instant local; lambe sawal/live market/news/coding automatic Gemini Cloud (+ 8-turn history + Google Search).\n")
+            append("• Two-Way Voice & Bluetooth: Mic dabao -> sunega -> bolega -> Barge-In interrupt -> 'BT' mode mein hands-free loop.\n")
+            append("• Creator Suite: PDF/Resume generator, file summary, image prompt share, aur media hooks.\n")
+            append("• Life OS & Safety: Long-term SQLite memory/tasks, Today Dashboard + Morning Briefing, Link Scanner, SOS, aur Safe Assisted Mode (UPI/OTP par pause).")
         }
-        addJarvisBubble("Ready", welcome, colCyan)
+        addJarvisBubble("Life OS v2.0", welcome, colCyan)
 
         runInventoryScan(silent = true)
 
@@ -137,6 +155,10 @@ class MainActivity : Activity() {
             i.removeExtra(EXTRA_START_VOICE)
             inputEt.postDelayed({ startVoiceInput() }, 180L)
         }
+        if (i?.getBooleanExtra(EXTRA_OPEN_TODAY, false) == true) {
+            i.removeExtra(EXTRA_OPEN_TODAY)
+            inputEt.postDelayed({ showTodayDashboard() }, 180L)
+        }
     }
 
     override fun onResume() {
@@ -145,17 +167,23 @@ class MainActivity : Activity() {
         updateHeaderButtons()
     }
 
+    private fun modeLabel(): String = when (JarvisTts.getVoiceMode()) {
+        JarvisTts.VoiceMode.NORMAL -> "Norm"
+        JarvisTts.VoiceMode.LIVE_BT -> "BT"
+        JarvisTts.VoiceMode.SILENT -> "Mute"
+    }
+
     private fun buildModernChatUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(colBg)
         }
 
-        // 1. Modern Header Bar
+        // 1. Header Bar
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(14), dp(12), dp(12))
+            setPadding(dp(12), dp(12), dp(10), dp(10))
             setBackgroundColor(colSurface)
         }
 
@@ -171,59 +199,53 @@ class MainActivity : Activity() {
         miniOrb.addView(
             TextView(this).apply {
                 text = "J"
-                textSize = 16f
+                textSize = 15f
                 setTextColor(0xFFFFFFFF.toInt())
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
             },
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            FrameLayout.LayoutParams(-1, -1)
         )
 
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), 0, dp(6), 0)
+            setPadding(dp(8), 0, dp(4), 0)
         }
-        val titleTv = TextView(this).apply {
-            text = "JARVIS PRO"
-            textSize = 17f
+        titleCol.addView(TextView(this).apply {
+            text = "JARVIS PRO v2"
+            textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(colWhite)
-            letterSpacing = 0.05f
-        }
+        })
         subtitleTv = TextView(this).apply {
-            text = "● Autonomous Hybrid Agent"
+            text = "● Autonomous Life OS"
             textSize = 11f
             setTextColor(colCyan)
         }
-        titleCol.addView(titleTv)
         titleCol.addView(subtitleTv)
 
-        orbToggleBtn = headerButton("Orb", colIndigo) { toggleOverlayOrb() }
-        muteBtn = headerButton(if (JarvisTts.isMuted()) "🔇" else "🔊", colCyan) {
-            val muted = JarvisTts.toggleMute(this)
-            muteBtn.text = if (muted) "🔇" else "🔊"
-            Toast.makeText(this, if (muted) "Voice replies muted" else "Voice replies ON", Toast.LENGTH_SHORT).show()
-        }
-        val settingsBtn = headerButton("⚙", colWhite) { showSettingsDialog() }
+        val todayBtn = headerBtn("Today", colAmber) { showTodayDashboard() }
+        orbToggleBtn = headerBtn("Orb", colIndigo) { toggleOverlayOrb() }
+        modeBtn = headerBtn(modeLabel(), colCyan) { cycleVoiceMode() }
+        val logBtn = headerBtn("Log", colMuted) { showDebugLogDialog() }
+        val settingsBtn = headerBtn("⚙", colWhite) { showSettingsDialog() }
 
-        header.addView(miniOrb, LinearLayout.LayoutParams(dp(36), dp(36)))
-        header.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(orbToggleBtn, LinearLayout.LayoutParams(dp(50), dp(32)).apply { marginEnd = dp(5) })
-        header.addView(muteBtn, LinearLayout.LayoutParams(dp(38), dp(32)).apply { marginEnd = dp(5) })
-        header.addView(settingsBtn, LinearLayout.LayoutParams(dp(38), dp(32)))
+        header.addView(miniOrb, LinearLayout.LayoutParams(dp(34), dp(34)))
+        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(todayBtn, LinearLayout.LayoutParams(dp(48), dp(30)).apply { marginEnd = dp(4) })
+        header.addView(orbToggleBtn, LinearLayout.LayoutParams(dp(42), dp(30)).apply { marginEnd = dp(4) })
+        header.addView(modeBtn, LinearLayout.LayoutParams(dp(44), dp(30)).apply { marginEnd = dp(4) })
+        header.addView(logBtn, LinearLayout.LayoutParams(dp(36), dp(30)).apply { marginEnd = dp(4) })
+        header.addView(settingsBtn, LinearLayout.LayoutParams(dp(34), dp(30)))
         root.addView(header)
 
-        // Subtle divider
         root.addView(View(this).apply { setBackgroundColor(colBorder) }, LinearLayout.LayoutParams(-1, dp(1)))
 
-        // 2. Live Status Chips Bar (horizontal scroll)
+        // 2. Live Status Chips Bar (includes BT!)
         val chipScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             setBackgroundColor(colSurface)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(10), dp(7), dp(10), dp(7))
         }
         chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -232,56 +254,48 @@ class MainActivity : Activity() {
         chipScroll.addView(chipRow)
         root.addView(chipScroll)
 
-        // 3. Scrollable Modern Chat History
+        // 3. Chat History
         chatScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             setPadding(dp(12), dp(10), dp(12), dp(10))
             clipToPadding = false
         }
-        chatList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        chatList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         chatScroll.addView(chatList)
         root.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        // 4. Quick Action Pills Row
+        // 4. Quick Action Pills
         val quickScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            setPadding(dp(10), dp(6), dp(10), dp(4))
+            setPadding(dp(10), dp(5), dp(10), dp(3))
         }
-        val quickRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
+        val quickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val quickActions = listOf(
-            "Torch 2s" to "torch ko 2 second ke liye on karke off kar do",
-            "Battery" to "battery",
-            "Screen" to "read screen",
-            "Shot" to "screenshot",
-            "Wi-Fi" to "wifi panel",
-            "Scan" to "scan phone",
-            "Vol 50%" to "volume 50%"
+            "Briefing" to { runQuickText("morning briefing") },
+            "Today" to { showTodayDashboard() },
+            "Tasks" to { runQuickText("tasks") },
+            "Create PDF" to { showQuickPdfDialog() },
+            "Check Link" to { showQuickLinkCheckDialog() },
+            "SOS" to { runQuickText("sos") },
+            "Torch 2s" to { runQuickText("torch 2 sec") },
+            "Battery" to { runQuickText("battery") },
+            "Scan" to { runInventoryScan(silent = false) }
         )
-        for ((label, cmd) in quickActions) {
+        for ((label, action) in quickActions) {
             val pill = TextView(this).apply {
                 text = label
-                textSize = 12f
+                textSize = 11.5f
                 setTextColor(colWhite)
-                setPadding(dp(12), dp(6), dp(12), dp(6))
-                background = roundRect(0xFF162235.toInt(), 16f, colBorder, 1)
-                setOnClickListener {
-                    inputEt.setText(cmd)
-                    submit()
-                }
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                background = roundRect(0xFF162235.toInt(), 15f, colBorder, 1)
+                setOnClickListener { action() }
             }
-            quickRow.addView(
-                pill,
-                LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
-            )
+            quickRow.addView(pill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         }
         quickScroll.addView(quickRow)
         root.addView(quickScroll)
 
-        // 5. Modern Bottom Composer with Pulsing Mic Orb
+        // 5. Modern Bottom Composer Bar with Barge-In Pulsing Mic
         val composer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -290,7 +304,7 @@ class MainActivity : Activity() {
         }
 
         inputEt = EditText(this).apply {
-            hint = "Command, sawal, ya JSON action…"
+            hint = "Bolo, pucho, ya JSON action…"
             textSize = 14f
             setTextColor(colWhite)
             setHintTextColor(0xFF64748B.toInt())
@@ -310,27 +324,23 @@ class MainActivity : Activity() {
             elevation = dp(6).toFloat()
             setOnClickListener { startVoiceInput() }
         }
-        micGlyph = TextView(this).apply {
-            text = "🎤"
-            textSize = 18f
-            gravity = Gravity.CENTER
-        }
         micBtn.addView(
-            micGlyph,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            TextView(this).apply {
+                text = "🎤"
+                textSize = 18f
+                gravity = Gravity.CENTER
+            },
+            FrameLayout.LayoutParams(-1, -1)
         )
         startMicPulse(fast = false)
 
         sendBtn = Button(this).apply {
             text = "➤"
             textSize = 16f
-            setTextColor(0xFF080D18.toInt())
+            setTextColor(0xFF070B14.toInt())
             background = roundRect(colCyan, 22f)
             setPadding(0, 0, 0, 0)
-            setOnClickListener { submit() }
+            setOnClickListener { submit(fromVoice = false) }
         }
 
         composer.addView(inputEt, LinearLayout.LayoutParams(0, -2, 1f))
@@ -341,33 +351,67 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    private fun headerButton(label: String, textColor: Int, onClick: () -> Unit): Button {
+    private fun headerBtn(label: String, textColor: Int, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
-            textSize = 11f
+            textSize = 10.5f
             isAllCaps = false
             setTextColor(textColor)
-            setPadding(dp(4), 0, dp(4), 0)
-            background = roundRect(colCard, 12f, colBorder, 1)
+            setPadding(dp(2), 0, dp(2), 0)
+            background = roundRect(colCard, 11f, colBorder, 1)
             setOnClickListener { onClick() }
         }
     }
 
     private fun updateHeaderButtons() {
-        muteBtn.text = if (JarvisTts.isMuted()) "🔇" else "🔊"
+        modeBtn.text = modeLabel()
+        modeBtn.setTextColor(
+            when (JarvisTts.getVoiceMode()) {
+                JarvisTts.VoiceMode.LIVE_BT -> colGreen
+                JarvisTts.VoiceMode.SILENT -> colRed
+                JarvisTts.VoiceMode.NORMAL -> colCyan
+            }
+        )
         orbToggleBtn.text = if (JarvisOverlayService.isRunning) "Orb●" else "Orb"
         orbToggleBtn.setTextColor(if (JarvisOverlayService.isRunning) colGreen else colIndigo)
+    }
+
+    private fun cycleVoiceMode() {
+        val next = JarvisTts.cycleVoiceMode(this)
+        updateHeaderButtons()
+        if (next == JarvisTts.VoiceMode.LIVE_BT) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), btPermRequestCode)
+            }
+            val btOk = voiceManager.isBluetoothHeadsetConnected()
+            if (btOk) voiceManager.enableBluetoothRouting(true)
+            Toast.makeText(
+                this,
+                if (btOk) "Live Bluetooth Two-Way Voice ON!" else "Live Loop ON (Bluetooth earbuds connect karein).",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            voiceManager.enableBluetoothRouting(false)
+            Toast.makeText(
+                this,
+                if (next == JarvisTts.VoiceMode.SILENT) "Silent Mode ON" else "Normal Voice Mode ON",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        refreshStatusChips()
     }
 
     private fun startMicPulse(fast: Boolean) {
         micPulseAnimator?.cancel()
         micPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
             micBtn,
-            PropertyValuesHolder.ofFloat("scaleX", 1f, if (fast) 1.14f else 1.06f, 1f),
-            PropertyValuesHolder.ofFloat("scaleY", 1f, if (fast) 1.14f else 1.06f, 1f),
+            PropertyValuesHolder.ofFloat("scaleX", 1f, if (fast) 1.15f else 1.06f, 1f),
+            PropertyValuesHolder.ofFloat("scaleY", 1f, if (fast) 1.15f else 1.06f, 1f),
             PropertyValuesHolder.ofFloat("alpha", 1f, if (fast) 0.78f else 0.90f, 1f)
         ).apply {
-            duration = if (fast) 650L else 1700L
+            duration = if (fast) 620L else 1700L
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
             start()
@@ -387,6 +431,7 @@ class MainActivity : Activity() {
         val cloudOn = engine.hasCloudBrain()
         val orbOn = JarvisOverlayService.isRunning
         val micOn = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val btOn = voiceManager.isBluetoothHeadsetConnected()
 
         chipRow.addView(statusChip("Access", accOn) { engine.hardware.openSystemPanel("accessibility") })
         chipRow.addView(statusChip("Storage", storageOn) { engine.hardware.openSystemPanel("storage") })
@@ -396,26 +441,27 @@ class MainActivity : Activity() {
         chipRow.addView(statusChip("Mic", micOn) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), audioPermRequestCode)
         })
-        chipRow.addView(
-            infoChip("Apps ${summary.appCount} • Files ${summary.fileCount}") {
-                runInventoryScan(silent = false)
-            }
-        )
+        chipRow.addView(statusChip("BT", btOn) {
+            if (btOn) cycleVoiceMode() else engine.hardware.openSystemPanel("bluetooth")
+        })
+        chipRow.addView(infoChip("Apps ${summary.appCount} • Files ${summary.fileCount}") {
+            runInventoryScan(silent = false)
+        })
         updateHeaderButtons()
     }
 
     private fun statusChip(name: String, on: Boolean, onClick: () -> Unit): TextView {
-        val dotColor = if (on) colGreen else colRed
+        val dot = if (on) colGreen else colRed
         val border = if (on) 0xFF1E4D3B.toInt() else 0xFF4C2328.toInt()
         val bg = if (on) 0xFF0E231D.toInt() else 0xFF231316.toInt()
         return TextView(this).apply {
             text = "● $name"
             textSize = 11f
-            setTextColor(dotColor)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = roundRect(bg, 14f, border, 1)
+            setTextColor(dot)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            background = roundRect(bg, 13f, border, 1)
             setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(5) }
         }
     }
 
@@ -424,11 +470,16 @@ class MainActivity : Activity() {
             text = "↻ $label"
             textSize = 11f
             setTextColor(colCyan)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = roundRect(0xFF0D222B.toInt(), 14f, 0xFF1C4654.toInt(), 1)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            background = roundRect(0xFF0D222B.toInt(), 13f, 0xFF1C4654.toInt(), 1)
             setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(5) }
         }
+    }
+
+    private fun runQuickText(cmd: String) {
+        inputEt.setText(cmd)
+        submit(fromVoice = false)
     }
 
     private fun addUserBubble(text: String) {
@@ -437,10 +488,9 @@ class MainActivity : Activity() {
             gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
                 bottomMargin = dp(10)
-                leftMargin = dp(52)
+                leftMargin = dp(50)
             }
         }
-
         val bubble = TextView(this).apply {
             this.text = text
             textSize = 14f
@@ -459,25 +509,18 @@ class MainActivity : Activity() {
                 )
             }
         }
-
-        val meta = TextView(this).apply {
+        wrapper.addView(bubble)
+        wrapper.addView(TextView(this).apply {
             this.text = "You • ${timeNow()}"
             textSize = 10f
             setTextColor(colMuted)
             setPadding(0, dp(3), dp(4), 0)
-        }
-
-        wrapper.addView(bubble)
-        wrapper.addView(meta)
+        })
         chatList.addView(wrapper)
         scrollToBottom()
     }
 
-    private data class JarvisBubbleRef(
-        val badgeTv: TextView,
-        val bodyTv: TextView,
-        val metaTv: TextView
-    )
+    private data class JarvisBubbleRef(val badgeTv: TextView, val bodyTv: TextView, val metaTv: TextView)
 
     private fun addJarvisBubble(badge: String, text: String, badgeColor: Int): JarvisBubbleRef {
         val wrapper = LinearLayout(this).apply {
@@ -485,10 +528,9 @@ class MainActivity : Activity() {
             gravity = Gravity.START
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
                 bottomMargin = dp(12)
-                rightMargin = dp(40)
+                rightMargin = dp(36)
             }
         }
-
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -503,7 +545,6 @@ class MainActivity : Activity() {
                 )
             }
         }
-
         val badgeTv = TextView(this).apply {
             this.text = badge.uppercase(Locale.ROOT)
             textSize = 10f
@@ -511,7 +552,6 @@ class MainActivity : Activity() {
             setTextColor(badgeColor)
             setPadding(0, 0, 0, dp(4))
         }
-
         val bodyTv = TextView(this).apply {
             this.text = text
             textSize = 14f
@@ -521,21 +561,18 @@ class MainActivity : Activity() {
             setOnLongClickListener {
                 val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cb.setPrimaryClip(ClipData.newPlainText("Jarvis", this.text))
-                Toast.makeText(this@MainActivity, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Copied!", Toast.LENGTH_SHORT).show()
                 true
             }
         }
-
         card.addView(badgeTv)
         card.addView(bodyTv)
-
         val metaTv = TextView(this).apply {
             this.text = "Jarvis • ${timeNow()}"
             textSize = 10f
             setTextColor(colMuted)
             setPadding(dp(4), dp(3), 0, 0)
         }
-
         wrapper.addView(card)
         wrapper.addView(metaTv)
         chatList.addView(wrapper)
@@ -556,7 +593,9 @@ class MainActivity : Activity() {
         startMicPulse(fast = isBusy)
     }
 
-    private fun submit() {
+    private fun submit(fromVoice: Boolean) {
+        // Barge-In: stop TTS immediately on any new input
+        JarvisTts.stop()
         if (busy) return
         val text = inputEt.text.toString().trim()
         if (text.isEmpty()) {
@@ -568,75 +607,308 @@ class MainActivity : Activity() {
 
         addUserBubble(text)
         val pending = addJarvisBubble("Thinking", "Soch raha hoon…", colAmber)
-        setBusy(true, "● Executing agent loop…")
+        setBusy(true, "● Smart Router active…")
 
         worker.execute {
             val outcome = engine.processCommand(text) { progress, lines ->
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
                         subtitleTv.text = "● $progress"
-                        val display = buildString {
+                        pending.bodyTv.text = buildString {
                             append(progress)
-                            if (lines.isNotEmpty()) {
-                                append('\n')
-                                append(lines.joinToString("\n"))
-                            }
+                            if (lines.isNotEmpty()) append('\n').append(lines.joinToString("\n"))
                         }
-                        pending.bodyTv.text = display
                         scrollToBottom()
                     }
                 }
             }
+            handleOutcomeOnUi(outcome, pending, fromVoice)
+        }
+    }
 
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    val color = when {
-                        !outcome.ok -> colRed
-                        outcome.healed -> colAmber
-                        outcome.provider.contains("Gemini", ignoreCase = true) -> colIndigo
-                        else -> colCyan
-                    }
-                    pending.badgeTv.text = outcome.provider.uppercase(Locale.ROOT)
-                    pending.badgeTv.setTextColor(color)
-                    pending.bodyTv.text = outcome.body
-                    pending.metaTv.text = "Jarvis • ${outcome.provider} • ${timeNow()}"
-                    scrollToBottom()
-                    refreshStatusChips()
-                    setBusy(false, "● Autonomous Hybrid Agent")
+    private fun handleOutcomeOnUi(
+        outcome: JarvisAgentEngine.AgentOutcome,
+        pending: JarvisBubbleRef,
+        fromVoice: Boolean
+    ) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
 
-                    if (outcome.speakText.isNotBlank()) {
-                        JarvisTts.speak(this, outcome.speakText)
+            val color = when {
+                outcome.pendingConfirmation != null -> colAmber
+                !outcome.ok -> colRed
+                outcome.healed -> colAmber
+                outcome.provider.contains("Gemini", ignoreCase = true) -> colIndigo
+                else -> colCyan
+            }
+            pending.badgeTv.text = outcome.provider.uppercase(Locale.ROOT)
+            pending.badgeTv.setTextColor(color)
+            pending.bodyTv.text = outcome.body
+            pending.metaTv.text = "Jarvis • ${outcome.provider} • ${timeNow()}"
+            scrollToBottom()
+            refreshStatusChips()
+            setBusy(false, "● Autonomous Life OS")
+
+            val conf = outcome.pendingConfirmation
+            if (conf != null) {
+                showSafeModeConfirmDialog(conf)
+            }
+
+            if (outcome.speakText.isNotBlank()) {
+                val shouldLoop = fromVoice &&
+                    JarvisTts.getVoiceMode() == JarvisTts.VoiceMode.LIVE_BT &&
+                    conf == null
+                JarvisTts.speak(this, outcome.speakText) {
+                    if (shouldLoop) {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed && !busy) {
+                                inputEt.postDelayed({ startVoiceInput() }, 350L)
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun hideKeyboard() {
-        try {
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.hideSoftInputFromWindow(inputEt.windowToken, 0)
-        } catch (_: Exception) {
-        }
+    private fun showSafeModeConfirmDialog(pending: JarvisAgentEngine.PendingConfirmation) {
+        AlertDialog.Builder(this)
+            .setTitle("🛡 Safe Assisted Mode Paused")
+            .setMessage(
+                "Sensitive screen detected:\n${pending.reason}\n\n" +
+                    "Pending action: ${pending.currentAction.action}\n${pending.currentAction.params}\n\n" +
+                    "Kya aap is action ko allow karna chahte hain?"
+            )
+            .setPositiveButton("Confirm & Continue") { _, _ ->
+                val bubble = addJarvisBubble("Safe Mode", "Confirmed — continuing action…", colAmber)
+                setBusy(true, "● Resuming confirmed action…")
+                worker.execute {
+                    val out = engine.resumePendingConfirmation(pending, allowSensitive = true) { p, _ ->
+                        runOnUiThread { subtitleTv.text = "● $p" }
+                    }
+                    handleOutcomeOnUi(out, bubble, fromVoice = false)
+                }
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                val bubble = addJarvisBubble("Safe Mode", "Action cancelled by user.", colMuted)
+                bubble.metaTv.text = "Jarvis • Safe Mode • ${timeNow()}"
+            }
+            .setCancelable(false)
+            .show()
     }
 
     private fun startVoiceInput() {
+        // Barge-In: interrupt TTS immediately when user taps mic
+        JarvisTts.stop()
+
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), audioPermRequestCode)
             return
         }
-        startMicPulse(fast = true)
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Jarvis sun raha hai…")
+
+        val useBt = JarvisTts.getVoiceMode() == JarvisTts.VoiceMode.LIVE_BT
+        val startedStreaming = voiceManager.startListening(useBluetooth = useBt)
+        if (!startedStreaming) {
+            // Fallback to standard RecognizerIntent dialog
+            startMicPulse(fast = true)
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Jarvis sun raha hai…")
+            }
+            try {
+                startActivityForResult(intent, voiceRequestCode)
+            } catch (_: Exception) {
+                startMicPulse(fast = false)
+                addJarvisBubble("Voice Error", "Speech recognition available nahi hai.", colRed)
+            }
         }
-        try {
-            startActivityForResult(intent, voiceRequestCode)
-        } catch (_: Exception) {
-            startMicPulse(fast = false)
-            addJarvisBubble("Voice Error", "Speech recognition is phone par available nahi hai.", colRed)
+    }
+
+    private fun showTodayDashboard() {
+        val scroll = ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(10))
         }
+
+        val now = SimpleDateFormat("EEEE, dd MMM yyyy • hh:mm a", Locale.getDefault()).format(Date())
+        box.addView(TextView(this).apply {
+            text = "☀ $now\n🔋 Battery: ${engine.getBatteryText()}\n💾 Storage: ${engine.getStorageText()}"
+            textSize = 13f
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val briefingBtn = Button(this).apply {
+            text = "▶ Run Live Morning Briefing"
+            isAllCaps = false
+        }
+        box.addView(briefingBtn)
+
+        // Pending Tasks
+        val tasks = engine.cache.listTasks(includeDone = false, limit = 15)
+        box.addView(TextView(this).apply {
+            text = "\nPending Tasks (${tasks.size})"
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = 14f
+        })
+        if (tasks.isEmpty()) {
+            box.addView(TextView(this).apply { text = "Koi pending task nahi hai." })
+        } else {
+            for (t in tasks) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                row.addView(TextView(this).apply {
+                    text = "• ${t.title} (${t.dueText})"
+                    textSize = 13f
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(Button(this).apply {
+                    text = "Done"
+                    isAllCaps = false
+                    setOnClickListener {
+                        engine.cache.setTaskDone(t.id, true)
+                        Toast.makeText(this@MainActivity, "Marked done!", Toast.LENGTH_SHORT).show()
+                        text = "✓"
+                        isEnabled = false
+                    }
+                })
+                box.addView(row)
+            }
+        }
+
+        val addTaskEt = EditText(this).apply { hint = "Naya task likho…" }
+        val addTaskBtn = Button(this).apply {
+            text = "+ Add Task"
+            isAllCaps = false
+            setOnClickListener {
+                val title = addTaskEt.text.toString().trim()
+                if (title.isNotEmpty()) {
+                    engine.cache.addTask(title, "Today", "normal")
+                    addTaskEt.setText("")
+                    Toast.makeText(this@MainActivity, "Task added!", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        box.addView(addTaskEt)
+        box.addView(addTaskBtn)
+
+        // Saved Memory Notes
+        val notes = engine.cache.getNotes("", limit = 8)
+        box.addView(TextView(this).apply {
+            text = "\nSaved Memory & Habits (${notes.size})"
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = 14f
+        })
+        if (notes.isEmpty()) {
+            box.addView(TextView(this).apply { text = "Koi note save nahi hai." })
+        } else {
+            for (n in notes) {
+                box.addView(TextView(this).apply {
+                    text = "• [${n.category}] ${n.keyName}: ${n.content}"
+                    textSize = 12f
+                    setPadding(0, dp(2), 0, dp(2))
+                })
+            }
+        }
+
+        scroll.addView(box)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Today Dashboard • Life OS")
+            .setView(scroll)
+            .setPositiveButton("Close", null)
+            .show()
+
+        briefingBtn.setOnClickListener {
+            dialog.dismiss()
+            runQuickText("morning briefing")
+        }
+    }
+
+    private fun showDebugLogDialog() {
+        val logs = engine.debugLogs.toList()
+        if (logs.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Action Debug Log")
+                .setMessage("Abhi tak koi action execute nahi hua hai.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+
+        val items = logs.take(20).map { e ->
+            val icon = if (e.ok) "✅" else "❌"
+            val trace = if (e.retryTrace.isNotBlank()) " [${e.retryTrace}]" else ""
+            "$icon ${e.time} ${e.action}: ${e.detail.take(65)}$trace"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Debug Log (Tap any step to Retry)")
+            .setItems(items) { _, which ->
+                val entry = logs[which]
+                val bubble = addJarvisBubble("Retry", "Retrying ${entry.action}…", colAmber)
+                setBusy(true, "● Retrying ${entry.action}…")
+                worker.execute {
+                    val out = engine.retryDebugEntry(entry)
+                    handleOutcomeOnUi(out, bubble, fromVoice = false)
+                }
+            }
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun showQuickPdfDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(4))
+        }
+        val titleEt = EditText(this).apply { hint = "PDF Title (e.g. My Resume)" }
+        val bodyEt = EditText(this).apply {
+            hint = "Content likho (headings ke liye ':' use karein)"
+            minLines = 4
+        }
+        val shareCb = CheckBox(this).apply { text = "Share sheet open karo after save" }
+        box.addView(titleEt)
+        box.addView(bodyEt)
+        box.addView(shareCb)
+
+        AlertDialog.Builder(this)
+            .setTitle("On-Phone PDF Creator")
+            .setView(box)
+            .setPositiveButton("Create PDF") { _, _ ->
+                val title = titleEt.text.toString().trim().ifEmpty { "Jarvis Note" }
+                val body = bodyEt.text.toString().trim().ifEmpty { "Generated by Jarvis Pro." }
+                val share = shareCb.isChecked
+                val bubble = addJarvisBubble("Creator", "PDF bana raha hoon…", colAmber)
+                worker.execute {
+                    val res = engine.creator.createPdf(title, body, title, share)
+                    runOnUiThread {
+                        bubble.badgeTv.text = "CREATOR SUITE"
+                        bubble.badgeTv.setTextColor(if (res.ok) colGreen else colRed)
+                        bubble.bodyTv.text = res.message
+                        if (res.ok) JarvisTts.speak(this, "PDF ban gayi hai.")
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showQuickLinkCheckDialog() {
+        val et = EditText(this).apply { hint = "Suspicious SMS/WhatsApp link paste karein" }
+        AlertDialog.Builder(this)
+            .setTitle("Security Watchdog • Link Scanner")
+            .setView(et)
+            .setPositiveButton("Scan Link") { _, _ ->
+                val url = et.text.toString().trim()
+                if (url.isNotEmpty()) runQuickText("check link $url")
+            }
+            .setNegativeButton("Audit Perms") { _, _ ->
+                val bubble = addJarvisBubble("Security Audit", SecurityWatchdog.getPermissionOverview(this), colCyan)
+                bubble.metaTv.text = "Jarvis • Watchdog • ${timeNow()}"
+            }
+            .show()
     }
 
     private fun toggleOverlayOrb() {
@@ -646,38 +918,27 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Floating Orb band kar diya.", Toast.LENGTH_SHORT).show()
             return
         }
-
         if (!Settings.canDrawOverlays(this)) {
             AlertDialog.Builder(this)
                 .setTitle("Overlay Permission Required")
-                .setMessage("YouTube/WhatsApp/Chrome ke upar floating orb dikhane ke liye 'Display over other apps' permission ON karein.")
-                .setPositiveButton("Open Settings") { _, _ ->
-                    engine.hardware.openSystemPanel("overlay")
-                }
+                .setMessage("Floating orb dikhane ke liye 'Display over other apps' permission ON karein.")
+                .setPositiveButton("Open Settings") { _, _ -> engine.hardware.openSystemPanel("overlay") }
                 .setNegativeButton("Cancel", null)
                 .show()
             return
         }
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notifPermRequestCode)
         }
-
-        try {
-            JarvisOverlayService.start(this)
-            orbToggleBtn.postDelayed({ refreshStatusChips() }, 350L)
-            Toast.makeText(this, "Floating Orb ON! Screen ke side mein dekho.", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            addJarvisBubble("Orb Error", "Floating orb start nahi hua: ${e.message}", colRed)
-        }
+        JarvisOverlayService.start(this)
+        orbToggleBtn.postDelayed({ refreshStatusChips() }, 350L)
+        Toast.makeText(this, "Floating Orb ON!", Toast.LENGTH_SHORT).show()
     }
 
     private fun runInventoryScan(silent: Boolean) {
-        if (!silent) {
-            subtitleTv.text = "● Scanning phone inventory…"
-        }
+        if (!silent) subtitleTv.text = "● Scanning phone inventory…"
         worker.execute {
             val summary = try {
                 engine.inventory.scanAll()
@@ -685,23 +946,20 @@ class MainActivity : Activity() {
                 if (!silent) {
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
-                            addJarvisBubble("Scan Error", "Inventory scan failed: ${e.message}", colRed)
-                            subtitleTv.text = "● Autonomous Hybrid Agent"
+                            addJarvisBubble("Scan Error", "Scan failed: ${e.message}", colRed)
+                            subtitleTv.text = "● Autonomous Life OS"
                         }
                     }
                 }
                 return@execute
             }
-
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     refreshStatusChips()
-                    subtitleTv.text = "● Autonomous Hybrid Agent"
+                    subtitleTv.text = "● Autonomous Life OS"
                     if (!silent) {
-                        val tip = if (summary.storageReadable) "" else
-                            "\nTip: Poora /sdcard/ index karne ke liye Storage chip ON karein."
-                        val msg = "Phone scan complete! ${summary.appCount} apps aur ${summary.fileCount} files/folders memory mein save ho gaye.$tip"
-                        addJarvisBubble("Inventory", msg, colGreen)
+                        val tip = if (summary.storageReadable) "" else "\nTip: Poora /sdcard/ scan ke liye Storage chip ON karein."
+                        addJarvisBubble("Inventory", "Scan complete! ${summary.appCount} apps aur ${summary.fileCount} files indexed.$tip", colGreen)
                         JarvisTts.speak(this, "Scan complete. ${summary.appCount} apps aur ${summary.fileCount} files mil gayi.")
                     }
                 }
@@ -716,11 +974,10 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     refreshStatusChips()
-                    subtitleTv.text = "● Autonomous Hybrid Agent"
+                    subtitleTv.text = "● Autonomous Life OS"
                     addJarvisBubble(
                         if (ok) "Offline LLM" else "Model Error",
-                        if (ok) "Offline .gguf model load ho gaya: $path"
-                        else "Model load fail hua (path check karein): $path",
+                        if (ok) "Offline .gguf model ready: $path" else "Model load fail (check path): $path",
                         if (ok) colGreen else colRed
                     )
                 }
@@ -735,7 +992,6 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(14), dp(20), dp(8))
         }
 
-        // Offline Model section
         box.addView(TextView(this).apply {
             text = "1. Offline Local Brain (.gguf)"
             typeface = Typeface.DEFAULT_BOLD
@@ -750,12 +1006,7 @@ class MainActivity : Activity() {
 
         val foundModels = engine.inventory.findGgufModels()
         if (foundModels.isNotEmpty()) {
-            box.addView(TextView(this).apply {
-                text = "Auto-detected .gguf files (tap to fill):"
-                textSize = 11f
-                setPadding(0, dp(4), 0, dp(4))
-            })
-            for (m in foundModels.take(4)) {
+            for (m in foundModels.take(3)) {
                 box.addView(Button(this).apply {
                     text = m.name
                     isAllCaps = false
@@ -764,19 +1015,13 @@ class MainActivity : Activity() {
             }
         }
 
-        // Optional Cloud Gemini fallback section
         box.addView(TextView(this).apply {
-            text = "\n2. Optional Cloud Brain (Gemini Fallback)"
+            text = "\n2. Cloud Brain (Gemini + Live Web Search)"
             typeface = Typeface.DEFAULT_BOLD
             textSize = 14f
         })
-        box.addView(TextView(this).apply {
-            text = "Heavy coding/planning ya offline model fail hone par automatic fallback. Key sirf phone mein local save hoti hai (empty chhod sakte ho)."
-            textSize = 11f
-            setPadding(0, dp(2), 0, dp(6))
-        })
         val geminiKeyEt = EditText(this).apply {
-            hint = "Optional Gemini API Key (paste here)"
+            hint = "Optional Gemini API Key"
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(engine.getGeminiApiKey())
@@ -790,77 +1035,99 @@ class MainActivity : Activity() {
         }
         box.addView(geminiModelEt)
 
-        // Permissions quick row
+        val searchCb = CheckBox(this).apply {
+            text = "Enable Google Search Grounding (live news/market/weather)"
+            isChecked = engine.isGoogleSearchEnabled()
+        }
+        box.addView(searchCb)
+
         box.addView(TextView(this).apply {
-            text = "\n3. Permissions & Actions"
+            text = "\n3. Safety Watchdog & Emergency SOS"
             typeface = Typeface.DEFAULT_BOLD
             textSize = 14f
         })
-        val permsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val sosEt = EditText(this).apply {
+            hint = "Family Emergency Phone Number"
+            inputType = InputType.TYPE_CLASS_PHONE
+            setSingleLine(true)
+            setText(engine.getEmergencyNumber())
         }
-        permsRow.addView(Button(this).apply {
+        box.addView(sosEt)
+
+        val permRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        permRow.addView(Button(this).apply {
             text = "Access"
             isAllCaps = false
             setOnClickListener { engine.hardware.openSystemPanel("accessibility") }
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        permsRow.addView(Button(this).apply {
-            text = "Storage"
+        permRow.addView(Button(this).apply {
+            text = "Loc"
             isAllCaps = false
-            setOnClickListener { engine.hardware.openSystemPanel("storage") }
+            setOnClickListener {
+                requestPermissions(
+                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                    locPermRequestCode
+                )
+            }
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        permsRow.addView(Button(this).apply {
-            text = "Overlay"
+        permRow.addView(Button(this).apply {
+            text = "BT"
             isAllCaps = false
-            setOnClickListener { engine.hardware.openSystemPanel("overlay") }
+            setOnClickListener {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), btPermRequestCode)
+                } else {
+                    engine.hardware.openSystemPanel("bluetooth")
+                }
+            }
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        box.addView(permsRow)
+        box.addView(permRow)
 
-        val clearChatBtn = Button(this).apply {
-            text = "Clear Chat & Cache"
+        box.addView(Button(this).apply {
+            text = "Clear Chat, History & Cache"
             isAllCaps = false
             setOnClickListener {
                 chatList.removeAllViews()
+                engine.clearHistory()
                 engine.cache.clearMemory()
-                addJarvisBubble("Cleared", "Chat history aur local Q&A cache clear ho gaya.", colCyan)
+                addJarvisBubble("Cleared", "Chat, conversation history, aur cache clear ho gaye.", colCyan)
             }
-        }
-        box.addView(clearChatBtn)
+        })
 
         scroll.addView(box)
-
         AlertDialog.Builder(this)
-            .setTitle("Jarvis Pro Settings & Hybrid Brain")
+            .setTitle("Jarvis Pro v2.0 Settings")
             .setView(scroll)
-            .setPositiveButton("Save & Load") { _, _ ->
+            .setPositiveButton("Save") { _, _ ->
                 val path = modelEt.text.toString().trim()
-                val key = geminiKeyEt.text.toString().trim()
-                val modelName = geminiModelEt.text.toString().trim().ifBlank { AiRouter.DEFAULT_GEMINI_MODEL }
-                engine.saveSettings(path, key, modelName)
+                engine.saveSettings(
+                    modelPath = path,
+                    geminiKey = geminiKeyEt.text.toString(),
+                    geminiModel = geminiModelEt.text.toString(),
+                    useGoogleSearch = searchCb.isChecked,
+                    emergencyNumber = sosEt.text.toString()
+                )
                 refreshStatusChips()
-                if (path.isNotEmpty()) {
-                    loadModelAsync(path)
-                }
+                if (path.isNotEmpty() && !JarvisAgentEngine.modelLoaded) loadModelAsync(path)
                 Toast.makeText(this, "Settings saved locally!", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
+    private fun hideKeyboard() {
+        try {
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                .hideSoftInputFromWindow(inputEt.windowToken, 0)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refreshStatusChips()
-        if (requestCode == audioPermRequestCode &&
-            grantResults.isNotEmpty() &&
-            grantResults[0] == PackageManager.PERMISSION_GRANTED
-        ) {
+        if (requestCode == audioPermRequestCode && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             startVoiceInput()
-        } else if (requestCode == audioPermRequestCode) {
-            Toast.makeText(this, "Mic permission denied.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -869,17 +1136,17 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         startMicPulse(fast = false)
         if (requestCode == voiceRequestCode && resultCode == RESULT_OK && data != null) {
-            val matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val spoken = matches?.firstOrNull().orEmpty().trim()
+            val spoken = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty().trim()
             if (spoken.isNotEmpty()) {
                 inputEt.setText(spoken)
-                submit()
+                submit(fromVoice = true)
             }
         }
     }
 
     override fun onDestroy() {
         micPulseAnimator?.cancel()
+        voiceManager.release()
         worker.shutdown()
         super.onDestroy()
     }

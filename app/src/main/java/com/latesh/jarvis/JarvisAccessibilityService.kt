@@ -249,6 +249,48 @@ class JarvisAccessibilityService : AccessibilityService() {
         return false
     }
 
+    fun pressEnterOrSubmit(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            for (root in activeRoots()) {
+                val editables = mutableListOf<AccessibilityNodeInfo>()
+                collectEditableNodes(root, editables, 0)
+                val target = editables.firstOrNull { it.isFocused } ?: editables.firstOrNull()
+                if (target != null && target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                    return true
+                }
+            }
+        }
+        // Fallback: click common submit/search buttons
+        val candidates = listOf("search", "send", "go", "submit", "done", "next")
+        for (label in candidates) {
+            if (clickByText(label)) return true
+        }
+        return false
+    }
+
+    fun detectSensitiveScreenReason(): String? {
+        val pkg = lastPackageName.lowercase(Locale.ROOT)
+        val bankingPkgs = listOf(
+            "com.google.android.apps.nbu.paisa.user", // GPay
+            "com.phonepe.app",
+            "net.one97.paytm",
+            "in.org.npci.upiapp", // BHIM
+            "com.sbi", "com.hdfc", "com.icicibank", "com.axis.mobile", "com.kotak"
+        )
+        if (bankingPkgs.any { pkg.contains(it) }) {
+            return "Banking/UPI app active ($lastPackageName)"
+        }
+
+        val screen = lastScreenText.lowercase(Locale.ROOT)
+        val sensitiveKeywords = listOf(
+            "enter upi pin", "upi pin", "enter otp", "one time password", "cvv",
+            "enter password", "pay now", "confirm payment", "proceed to pay",
+            "place order", "transfer money", "netbanking", "final submit", "debit card", "credit card"
+        )
+        val matched = sensitiveKeywords.firstOrNull { screen.contains(it) }
+        return if (matched != null) "Sensitive screen keyword detected ('$matched')" else null
+    }
+
     private fun findBestMatchingNode(
         root: AccessibilityNodeInfo,
         qLower: String,

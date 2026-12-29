@@ -44,9 +44,7 @@ class JarvisOverlayService : Service() {
             private set
 
         fun start(context: Context) {
-            val intent = Intent(context, JarvisOverlayService::class.java).apply {
-                action = ACTION_START
-            }
+            val intent = Intent(context, JarvisOverlayService::class.java).apply { action = ACTION_START }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -55,10 +53,7 @@ class JarvisOverlayService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, JarvisOverlayService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.startService(intent)
+            context.startService(Intent(context, JarvisOverlayService::class.java).apply { action = ACTION_STOP })
         }
     }
 
@@ -69,7 +64,7 @@ class JarvisOverlayService : Service() {
     private lateinit var panelView: LinearLayout
     private lateinit var statusTv: TextView
     private lateinit var inputEt: EditText
-    private lateinit var muteBtn: Button
+    private lateinit var modeBtn: Button
 
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -118,8 +113,7 @@ class JarvisOverlayService : Service() {
         }
 
         val openIntent = PendingIntent.getActivity(
-            this,
-            0,
+            this, 0,
             Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             },
@@ -127,8 +121,7 @@ class JarvisOverlayService : Service() {
         )
 
         val stopIntent = PendingIntent.getService(
-            this,
-            1,
+            this, 1,
             Intent(this, JarvisOverlayService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -142,17 +135,11 @@ class JarvisOverlayService : Service() {
 
         val notification = builder
             .setContentTitle("Jarvis Pro Orb Active")
-            .setContentText("Tap floating bubble to command Jarvis over any app.")
+            .setContentText("Tap orb for Voice / BT / commands over any app.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)
             .setOngoing(true)
-            .addAction(
-                Notification.Action.Builder(
-                    null,
-                    "Hide Orb",
-                    stopIntent
-                ).build()
-            )
+            .addAction(Notification.Action.Builder(null, "Hide Orb", stopIntent).build())
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -162,14 +149,19 @@ class JarvisOverlayService : Service() {
         }
     }
 
+    private fun modeBadge(): String = when (JarvisTts.getVoiceMode()) {
+        JarvisTts.VoiceMode.NORMAL -> "Norm"
+        JarvisTts.VoiceMode.LIVE_BT -> "BT"
+        JarvisTts.VoiceMode.SILENT -> "Mute"
+    }
+
     private fun buildOverlayView() {
         val orbSize = dp(56)
         layoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -182,7 +174,6 @@ class JarvisOverlayService : Service() {
             gravity = Gravity.END
         }
 
-        // Glowing floating orb bubble
         orbView = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(orbSize, orbSize)
             background = GradientDrawable(
@@ -194,20 +185,15 @@ class JarvisOverlayService : Service() {
             }
             elevation = dp(10).toFloat()
         }
-
-        val orbGlyph = TextView(this).apply {
-            text = "J"
-            textSize = 22f
-            setTextColor(0xFFFFFFFF.toInt())
-            gravity = Gravity.CENTER
-            paint.isFakeBoldText = true
-        }
         orbView.addView(
-            orbGlyph,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            TextView(this).apply {
+                text = "J"
+                textSize = 22f
+                setTextColor(0xFFFFFFFF.toInt())
+                gravity = Gravity.CENTER
+                paint.isFakeBoldText = true
+            },
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         )
 
         pulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
@@ -221,7 +207,6 @@ class JarvisOverlayService : Service() {
             start()
         }
 
-        // Expandable quick command bar
         panelView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -239,52 +224,54 @@ class JarvisOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val titleTv = TextView(this).apply {
-            text = "● JARVIS PRO"
+            text = "● JARVIS v2"
             textSize = 12f
             setTextColor(0xFF5EEAD4.toInt())
             paint.isFakeBoldText = true
         }
-        muteBtn = Button(this).apply {
-            text = if (JarvisTts.isMuted()) "🔇" else "🔊"
-            textSize = 12f
-            setPadding(dp(6), 0, dp(6), 0)
+        modeBtn = Button(this).apply {
+            text = modeBadge()
+            textSize = 10f
+            isAllCaps = false
+            setPadding(dp(4), 0, dp(4), 0)
             setTextColor(0xFFFFFFFF.toInt())
             background = pillBg(0xFF1E293B.toInt())
             setOnClickListener {
-                val muted = JarvisTts.toggleMute(this@JarvisOverlayService)
-                text = if (muted) "🔇" else "🔊"
+                JarvisTts.cycleVoiceMode(this@JarvisOverlayService)
+                text = modeBadge()
             }
         }
-        val openAppBtn = Button(this).apply {
-            text = "App"
-            textSize = 11f
-            setPadding(dp(8), 0, dp(8), 0)
+        val todayBtn = Button(this).apply {
+            text = "Today"
+            textSize = 10f
+            isAllCaps = false
+            setPadding(dp(4), 0, dp(4), 0)
             setTextColor(0xFF00E5FF.toInt())
             background = pillBg(0xFF1E293B.toInt())
             setOnClickListener {
                 setExpanded(false)
-                val i = Intent(this@JarvisOverlayService, MainActivity::class.java).apply {
+                startActivity(Intent(this@JarvisOverlayService, MainActivity::class.java).apply {
+                    putExtra(MainActivity.EXTRA_OPEN_TODAY, true)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-                startActivity(i)
+                })
             }
         }
         val closeBtn = Button(this).apply {
             text = "✕"
-            textSize = 12f
-            setPadding(dp(6), 0, dp(6), 0)
+            textSize = 11f
+            setPadding(0, 0, 0, 0)
             setTextColor(0xFFFCA5A5.toInt())
             background = pillBg(0xFF1E293B.toInt())
             setOnClickListener { setExpanded(false) }
         }
         header.addView(titleTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(muteBtn, LinearLayout.LayoutParams(dp(38), dp(28)).apply { marginStart = dp(4) })
-        header.addView(openAppBtn, LinearLayout.LayoutParams(dp(48), dp(28)).apply { marginStart = dp(4) })
-        header.addView(closeBtn, LinearLayout.LayoutParams(dp(34), dp(28)).apply { marginStart = dp(4) })
+        header.addView(modeBtn, LinearLayout.LayoutParams(dp(46), dp(28)).apply { marginStart = dp(4) })
+        header.addView(todayBtn, LinearLayout.LayoutParams(dp(50), dp(28)).apply { marginStart = dp(4) })
+        header.addView(closeBtn, LinearLayout.LayoutParams(dp(30), dp(28)).apply { marginStart = dp(4) })
         panelView.addView(header)
 
         statusTv = TextView(this).apply {
-            text = "Command likho ya mic dabao."
+            text = "Command likho ya Mic (BT ready) dabao."
             textSize = 12f
             setTextColor(0xFFCBD5E1.toInt())
             maxLines = 4
@@ -297,7 +284,7 @@ class JarvisOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         inputEt = EditText(this).apply {
-            hint = "e.g. torch 2 sec, scroll down"
+            hint = "briefing, torch, market…"
             textSize = 13f
             setTextColor(0xFFFFFFFF.toInt())
             setHintTextColor(0xFF64748B.toInt())
@@ -311,12 +298,12 @@ class JarvisOverlayService : Service() {
             setPadding(0, 0, 0, 0)
             background = pillBg(0xFF312E81.toInt())
             setOnClickListener {
+                JarvisTts.stop()
                 setExpanded(false)
-                val voiceIntent = Intent(this@JarvisOverlayService, MainActivity::class.java).apply {
+                startActivity(Intent(this@JarvisOverlayService, MainActivity::class.java).apply {
                     putExtra(MainActivity.EXTRA_START_VOICE, true)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-                startActivity(voiceIntent)
+                })
             }
         }
         val goBtn = Button(this).apply {
@@ -326,21 +313,18 @@ class JarvisOverlayService : Service() {
             background = pillBg(0xFF5EEAD4.toInt())
             setOnClickListener { runOverlayCommand() }
         }
-        cmdRow.addView(inputEt, LinearLayout.LayoutParams(dp(168), dp(36)))
+        cmdRow.addView(inputEt, LinearLayout.LayoutParams(dp(170), dp(36)))
         cmdRow.addView(micBtn, LinearLayout.LayoutParams(dp(40), dp(36)).apply { marginStart = dp(6) })
         cmdRow.addView(goBtn, LinearLayout.LayoutParams(dp(48), dp(36)).apply { marginStart = dp(6) })
         panelView.addView(cmdRow)
 
         rootContainer.addView(
             panelView,
-            LinearLayout.LayoutParams(dp(292), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
+            LinearLayout.LayoutParams(dp(296), LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
         )
         rootContainer.addView(orbView)
 
         attachDragListener()
-
         try {
             windowManager.addView(rootContainer, layoutParams)
             viewAttached = true
@@ -349,11 +333,9 @@ class JarvisOverlayService : Service() {
         }
     }
 
-    private fun pillBg(color: Int): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(12).toFloat()
-        }
+    private fun pillBg(color: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(12).toFloat()
     }
 
     private fun attachDragListener() {
@@ -374,7 +356,6 @@ class JarvisOverlayService : Service() {
                     moved = false
                     true
                 }
-
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - initialTouchX).toInt()
                     val dy = (event.rawY - initialTouchY).toInt()
@@ -386,24 +367,18 @@ class JarvisOverlayService : Service() {
                     }
                     true
                 }
-
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
+                        JarvisTts.stop()
                         setExpanded(!isExpanded)
                     } else if (!isExpanded) {
-                        // Snap orb neatly to closest horizontal edge
                         val screenW = resources.displayMetrics.widthPixels
                         val orbW = dp(56)
-                        layoutParams.x = if (layoutParams.x + orbW / 2 < screenW / 2) {
-                            dp(8)
-                        } else {
-                            screenW - orbW - dp(8)
-                        }
+                        layoutParams.x = if (layoutParams.x + orbW / 2 < screenW / 2) dp(8) else screenW - orbW - dp(8)
                         safeUpdateLayout()
                     }
                     true
                 }
-
                 else -> false
             }
         }
@@ -412,16 +387,14 @@ class JarvisOverlayService : Service() {
     private fun setExpanded(expand: Boolean) {
         isExpanded = expand
         panelView.visibility = if (expand) View.VISIBLE else View.GONE
-        muteBtn.text = if (JarvisTts.isMuted()) "🔇" else "🔊"
+        modeBtn.text = modeBadge()
 
         if (expand) {
             layoutParams.flags = layoutParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-            val screenW = resources.displayMetrics.widthPixels
-            layoutParams.x = ((screenW - dp(304)) / 2).coerceAtLeast(dp(8))
+            layoutParams.x = ((resources.displayMetrics.widthPixels - dp(306)) / 2).coerceAtLeast(dp(8))
         } else {
             layoutParams.flags = layoutParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            val screenW = resources.displayMetrics.widthPixels
-            layoutParams.x = screenW - dp(68)
+            layoutParams.x = resources.displayMetrics.widthPixels - dp(68)
         }
         safeUpdateLayout()
     }
@@ -439,21 +412,14 @@ class JarvisOverlayService : Service() {
         if (text.isEmpty()) return
         inputEt.setText("")
         statusTv.text = "● Running: $text"
-
-        // Collapse focus momentarily so accessibility actions target the underlying app!
-        val wasExpanded = isExpanded
-        if (wasExpanded) {
-            setExpanded(false)
-        }
+        if (isExpanded) setExpanded(false)
 
         worker.execute {
             val engine = JarvisAgentEngine.get(this)
-            // Small pause lets the target app regain active window focus after panel collapses
             try {
-                Thread.sleep(220L)
+                Thread.sleep(200L)
             } catch (_: InterruptedException) {
             }
-
             val outcome = engine.processCommand(text) { progress, _ ->
                 mainHandler.post { statusTv.text = "● $progress" }
             }
